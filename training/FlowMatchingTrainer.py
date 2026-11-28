@@ -213,6 +213,13 @@ class TrainConfig:
     use_done_in_flow: bool = False       # True = Done flag as last dim in flow matching (legacy)
     use_legacy_image_loading: bool = True  # True = load from JSON abs path at original res (legacy)
     use_legacy_rng: bool = False         # True = deterministic RNG seeds per augmentation (legacy)
+
+    # --- IDL G47: cue-attention ICT encoder ---
+    phase_onset_s: float = 0.5
+    use_cue_attn: bool = False
+    cue_attn_mode: str = "content"        # "task_phase" (proposal A) | "content"
+    cue_attn_heads: int = 4
+    cue_attn_phase_dropout: float = 0.1
     enable_aug_interpolation: bool = False  # True = sub-step interpolation augmentation (legacy)
 
     # --- State Noise ---
@@ -422,6 +429,8 @@ def train_one_epoch(
         x_rgb = batch["x_rgb"].to(cfg.device, non_blocking=True)
         x_ict = batch["x_ict"].to(cfg.device, non_blocking=True)
         ict_mask = batch["ict_mask"].to(cfg.device, non_blocking=True)
+        task_id = batch["task_id"].to(cfg.device, non_blocking=True)
+        phase_id = batch["phase_id"].to(cfg.device, non_blocking=True)
         
         # Explicit Geometry injection
         x_pcd = batch.get("x_pcd", None)
@@ -480,7 +489,8 @@ def train_one_epoch(
         def _forward_and_loss():
             preds = model(
                 x_rgb=x_rgb, x_ict=st_in, ict_mask=ict_mask, 
-                x_t=x_t, t=t, x_pcd=x_pcd, anchor_uv=anchor_uv
+                x_t=x_t, t=t, x_pcd=x_pcd, anchor_uv=anchor_uv,
+                task_id=task_id, phase_id=phase_id,
             )
             loss_weights = {"w_pos": cfg.w_pos, "w_rot": cfg.w_rot, "w_g": cfg.w_g, "w_done": cfg.w_done, "w_flow": cfg.w_flow}
             loss_lambdas = {"lambda_foresight": cfg.w_foresight, "lambda_contrastive": cfg.w_contrastive}
@@ -566,11 +576,17 @@ def eval_ode_inference(
     n_batches, n_frames = 0, 0
     zero_ratio = []
     g_scores_cache, g_labels_cache = [[] for _ in range(K)], [[] for _ in range(K)]
+    from training.PhaseLabels import PHASES, TOKEN_TYPES
+    ph_err_sum, ph_cnt = np.zeros(len(PHASES)), np.zeros(len(PHASES))
+    cue_names = getattr(model, "cue_names", [])
+    ph_attn_sum = np.zeros((len(PHASES), len(TOKEN_TYPES), len(cue_names)))
 
     for batch in loader:
         x_rgb = batch["x_rgb"].to(cfg.device)
         x_ict = batch["x_ict"].to(cfg.device)
         ict_mask = batch["ict_mask"].to(cfg.device)
+        task_id = batch["task_id"].to(cfg.device)
+        phase_id = batch["phase_id"].to(cfg.device)
         x_pcd = batch.get("x_pcd", None)
         if x_pcd is not None: x_pcd = x_pcd.to(cfg.device)
         
@@ -597,7 +613,8 @@ def eval_ode_inference(
 
         for i in range(cfg.num_inference_steps):
             t_tensor = torch.full((B, 1), i * dt, device=cfg.device)
-            out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask, x_t=x_t, t=t_tensor, x_pcd=x_pcd, anchor_uv=anchor_uv)
+            out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask, x_t=x_t, t=t_tensor, x_pcd=x_pcd, anchor_uv=anchor_uv,
+                        task_id=task_id, phase_id=phase_id)
             x_t = x_t + out["v_pred"] * dt
 
         if cfg.single_hand:
@@ -641,11 +658,20 @@ def eval_ode_inference(
             # Independent BCE head (trajectory-level, not per-step)
             done_out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask,
                              x_t=x_t, t=torch.ones(B, 1, device=cfg.device),
-                             x_pcd=x_pcd, anchor_uv=anchor_uv)
+                             x_pcd=x_pcd, anchor_uv=anchor_uv, task_id=task_id, phase_id=phase_id)
             p_done_prob = torch.sigmoid(done_out["done_logit"])  # (B, 1)
             y_done_label = y_done[:, -1, :]  # (B, 1) — last step as GT
             done_correct += int(((p_done_prob > 0.5).float() == (y_done_label > 0.5).float()).sum().cpu())
             done_total += int(B)
+
+        # --- IDL G47: phase-level analysis (weighted position error, mean cue attention per phase) ---
+        if cfg.single_hand:
+            e_bk = torch.linalg.norm((p_pos - y_pos) * pos_std_eval, dim=-1)        # (B,K) metres
+            e_b = (e_bk * w.to(e_bk.device)).sum(dim=1).cpu().numpy()
+            ph = phase_id.cpu().numpy()
+            np.add.at(ph_err_sum, ph, e_b); np.add.at(ph_cnt, ph, 1)
+            if "cue_attn" in out:
+                np.add.at(ph_attn_sum, ph, out["cue_attn"].float().cpu().numpy())
 
         n_batches += 1
         if max_batches is not None and n_batches >= max_batches: break
@@ -681,6 +707,14 @@ def eval_ode_inference(
         "grasp_f1_w": float((g_f1_k * w_cpu).sum()),
         "zero_state_ratio": float(np.mean(zero_ratio)) if zero_ratio else 0.0,
     }
+    for pi, pn in enumerate(PHASES):
+        if ph_cnt[pi] == 0: continue
+        out[f"phase_{pn}_n"] = int(ph_cnt[pi])
+        out[f"phase_{pn}_pos_err_w_m"] = float(ph_err_sum[pi] / ph_cnt[pi])
+        if ph_attn_sum.any():
+            for ti, tn in enumerate(TOKEN_TYPES):
+                for gi, gn in enumerate(cue_names):
+                    out[f"attn_{pn}_{tn}_{gn}"] = float(ph_attn_sum[pi, ti, gi] / ph_cnt[pi])
     return out
 
 
@@ -799,6 +833,7 @@ def main(cfg: TrainConfig):
         use_legacy_image_loading=cfg.use_legacy_image_loading,
         use_legacy_rng=cfg.use_legacy_rng,
         seed=cfg.seed, stats=stats,
+        task_name=cfg.task, phase_onset_s=cfg.phase_onset_s,
     )
 
     ds_eval = FlowMatchingDataloader(
@@ -818,6 +853,7 @@ def main(cfg: TrainConfig):
         use_legacy_image_loading=cfg.use_legacy_image_loading,
         use_legacy_rng=cfg.use_legacy_rng,
         seed=cfg.seed, stats=stats,
+        task_name=cfg.task, phase_onset_s=cfg.phase_onset_s,
     )
 
     console.print(Panel(f"train samples={len(ds_train)}  eval samples={len(ds_eval)}", title="DATASET", expand=False))
@@ -846,6 +882,10 @@ def main(cfg: TrainConfig):
         use_pre_norm=cfg.use_pre_norm,
         use_ctx_norm=cfg.use_ctx_norm,
         use_done_in_flow=cfg.use_done_in_flow,
+        use_cue_attn=cfg.use_cue_attn,
+        cue_attn_mode=cfg.cue_attn_mode,
+        cue_attn_heads=cfg.cue_attn_heads,
+        cue_attn_phase_dropout=cfg.cue_attn_phase_dropout,
     ).to(cfg.device)
 
     opt = AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)

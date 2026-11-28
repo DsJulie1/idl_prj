@@ -101,6 +101,12 @@ class ICTPolicy:
         self.use_aux_visual_foresight = tcfg.get("use_aux_visual_foresight", False)
         self.use_region_attn = tcfg.get("use_region_attn", False)
         self.use_done_in_flow = tcfg.get("use_done_in_flow", False)
+        # IDL G47: cue-attention ICT encoder (absent in released checkpoints -> off)
+        self.use_cue_attn = tcfg.get("use_cue_attn", False)
+        self.uses_phase = self.use_cue_attn and tcfg.get("cue_attn_mode", "content") == "task_phase"
+        self.phase_onset_s = float(tcfg.get("phase_onset_s", 0.5))
+        from training.PhaseLabels import task_index
+        self.task_id = task_index(tcfg.get("task", "serve_bread"))
 
         # action layout = [hands(base) | object-dynamics(9, optional) | done(1, optional)]
         self.obj_action_dim = 9 if self.use_aux_obj_dynamics else 0
@@ -135,6 +141,9 @@ class ICTPolicy:
             use_pre_norm=tcfg.get("use_pre_norm", True),
             use_ctx_norm=tcfg.get("use_ctx_norm", True),
             use_done_in_flow=self.use_done_in_flow,
+            use_cue_attn=self.use_cue_attn,
+            cue_attn_mode=tcfg.get("cue_attn_mode", "content"),
+            cue_attn_heads=tcfg.get("cue_attn_heads", 4),
         ).to(device)
         self.model.load_state_dict(state_dict, strict=True)
         self.model.eval()
@@ -270,6 +279,7 @@ class ICTPolicy:
         x_ict: torch.Tensor,
         ict_mask: torch.Tensor,
         anchor_uv: Optional[torch.Tensor] = None,   # required iff use_region_attn
+        phase_id: Optional[int] = None,              # IDL G47: manipulation phase (None -> unknown)
     ) -> Tuple[Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]], float]:
         """Solve the flow ODE and unpack the future hand trajectory.
 
@@ -280,11 +290,19 @@ class ICTPolicy:
         x_t = self.noise.clone()
         dt = 1.0 / self.num_inference_steps
         out = None
+        cond = {}
+        if self.use_cue_attn:
+            cond["task_id"] = torch.tensor([self.task_id], device=self.device)
+            if phase_id is not None and self.uses_phase:
+                cond["phase_id"] = torch.tensor([int(phase_id)], device=self.device)
         for i in range(self.num_inference_steps):                  # forward Euler ODE integration
             t = torch.full((1, 1), i * dt, device=self.device)
             out = self.model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask,
-                             x_t=x_t, t=t, anchor_uv=anchor_uv)
+                             x_t=x_t, t=t, anchor_uv=anchor_uv, **cond)
             x_t = x_t + out["v_pred"] * dt
+
+        # IDL G47 diagnostics: encoder attention (does not depend on x_t / t), (3 types, K)
+        self.last_attn = out["cue_attn"][0].float().cpu().numpy() if "cue_attn" in out else None
 
         a = x_t[0].cpu().numpy()  # (K, action_dim)
 

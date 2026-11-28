@@ -167,6 +167,10 @@ class FlowMatchingDataloader(Dataset):
         # --- Legacy Compatibility Switches ---
         use_legacy_image_loading: bool = False,   # True: read from JSON abs path at original res
         use_legacy_rng: bool = False,             # True: deterministic RNG per sample (seed + idx*N)
+
+        # --- IDL G47: task / manipulation-phase conditioning labels ---
+        task_name: str = "serve_bread",
+        phase_onset_s: float = 0.5,
     ):
         super().__init__()
         assert pred_horizon >= 1, "pred_horizon must be >= 1"
@@ -211,6 +215,11 @@ class FlowMatchingDataloader(Dataset):
         # Token Dimension:[TypeID(1) + Pose_in_Ref(9) + HandL_in_This(9) + (Optional HandR_in_This(9)) + Flag(1)]
         self.ict_dim = 20 if self.single_hand else 29
 
+        from training.PhaseLabels import task_index
+        self.task_id = task_index(task_name)
+        self.phase_onset_s = phase_onset_s
+        self.sample_phase: Dict[str, int] = {}
+
         self.samples: List[str] = []
         self._build_index()
 
@@ -236,6 +245,7 @@ class FlowMatchingDataloader(Dataset):
                 continue
 
             frame_names = sorted([d for d in os.listdir(all_data_dir) if d.isdigit()])
+            sess_paths, sess_g, sess_t = [], [], []
             for fn in frame_names:
                 jpath = os.path.join(all_data_dir, fn, JSON_NAME)
                 if not os.path.exists(jpath):
@@ -246,6 +256,20 @@ class FlowMatchingDataloader(Dataset):
                     continue
 
                 self.samples.append(jpath)
+                sess_paths.append(jpath)
+                sess_g.append(self._grasp_of(d0))
+                md = d0.get("metadata", {})
+                sess_t.append(float(md.get("idx", int(fn))) / float(md.get("fps", 30) or 30))
+
+            from training.PhaseLabels import phases_from_grasp
+            for jp, ph in zip(sess_paths, phases_from_grasp(sess_g, sess_t, self.phase_onset_s)):
+                self.sample_phase[jp] = ph
+
+    def _grasp_of(self, d: dict) -> float:
+        hands = d.get("entities", {}).get(self.hand_entity_key, {}) or {}
+        side = self.single_hand_side if self.single_hand else ("right" if "right" in hands else "left")
+        h = hands.get(side)
+        return float(h.get("grasp", 0.0)) if isinstance(h, dict) else 0.0
 
     def _frame_has_required_fields(self, d: dict) -> bool:
         if not isinstance(d, dict): return False
@@ -724,6 +748,9 @@ class FlowMatchingDataloader(Dataset):
             "json_path": json_path0,
 
             "anchor_uv": torch.from_numpy(anchor_uv).float(),
+
+            "task_id": torch.tensor(self.task_id, dtype=torch.int64),
+            "phase_id": torch.tensor(self.sample_phase.get(json_path0, 0), dtype=torch.int64),
         }
 
         # 6. Temporal Contrastive Target Extraction (t + K)

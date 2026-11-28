@@ -44,7 +44,7 @@ T_ALIGN_ARIA = np.array([[-1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]
 
 def _fresh_hand_state():
     return {"is_grasping": False, "latched_obj": None, "T_lock_h2obj": None,
-            "has_released": False, "has_ever_grasped": False}
+            "has_released": False, "has_ever_grasped": False, "phase_t0": None}
 
 
 @dataclass
@@ -110,6 +110,7 @@ class EpisodeRunner:
         # parity trace (scripts/parity_test.py): when a dict, run() records the physics state at t = 0
         # and at every control tick, the perception, every policy call and every controller command
         self.trace: Optional[dict] = None
+        self.diag: Optional[list] = None      # IDL G47: per-step attention/ICT log when G47_DIAG_DIR is set
 
     # ------------------------------------------------------------------
     def _seed_policy_noise(self, seed: int):
@@ -274,6 +275,7 @@ class EpisodeRunner:
         if is_grasp and not st["is_grasping"] and st["has_released"]:
             st["is_grasping"] = True
             st["has_ever_grasped"] = True
+            st["phase_t0"] = t
             ctx.forced_lift_counter = self.forced_lift_frames
             ctx.forced_lift_anchor_p_base = arm.get_p()[:3].copy()
             best, bd = None, float("inf")
@@ -319,7 +321,22 @@ class EpisodeRunner:
         active_K = self.perception.K_flip if ctx.is_flip else self.perception.K
         a_uv = pol.compute_anchor_uv(ObjectState(so.dynamic_obj_poses.get(self.anchor_key, so.T_anchor_in_cam_static)),
                                      active_K, env.W, env.H)
-        traj, done_prob = pol.infer(x_rgb, x_ict, mask, a_uv)
+        phase_id = None
+        if getattr(pol, "uses_phase", False):   # IDL G47: phase from the latching state machine
+            from training.PhaseLabels import phase_from_runtime
+            phase_id = phase_from_runtime(st["is_grasping"], st["has_ever_grasped"], t,
+                                          st.get("phase_t0"), pol.phase_onset_s)
+        traj, done_prob = pol.infer(x_rgb, x_ict, mask, a_uv, phase_id=phase_id)
+        if self.diag is not None:               # IDL G47 diagnostics (G47_DIAG_DIR)
+            from training.PhaseLabels import phase_from_runtime
+            ph = phase_id if phase_id is not None else phase_from_runtime(
+                st["is_grasping"], st["has_ever_grasped"], t, st.get("phase_t0"), getattr(pol, "phase_onset_s", 0.5))
+            att = getattr(pol, "last_attn", None)
+            self.diag.append({"t": round(t, 4), "side": ctx.side, "phase": int(ph), "gv": float(gv),
+                              "latched": st["latched_obj"], "done": float(done_prob),
+                              "attn": None if att is None else att.round(4).tolist(),
+                              "ict": x_ict[0].detach().cpu().numpy().round(5).tolist(),
+                              "mask": mask[0].detach().cpu().numpy().astype(int).tolist()})
         if self.trace is not None:
             p_, o_, g_ = traj[hs]
             self.trace["policy"].append({
@@ -407,6 +424,7 @@ class EpisodeRunner:
         self.perception = SimPerception(env, split_x_ratio=float(cc.get("split_x_ratio", 0.5)),
                                         n_init_frames=int(self.cfg.get("perception", {}).get("n_init_frames", 10)),
                                         depth_noise=bool(self.cfg.get("perception", {}).get("depth_noise", True)))
+        self.diag = [] if os.environ.get("G47_DIAG_DIR") else None
         tr = self.trace
         self._prev_state = None
         if tr is not None:
@@ -608,6 +626,11 @@ class EpisodeRunner:
                             metrics={"ik_fail": float(sum(controller.n_ik_fail.values()))})
         if log_dir:
             self._save(log_dir, frames, policy_log, res, scene, side_objs)
+        if self.diag is not None:
+            dd = os.environ["G47_DIAG_DIR"]
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"ep_{seed}.json"), "w") as f:
+                json.dump({"seed": seed, "success": success, "per_side": per_side, "steps": self.diag}, f)
         if verbose:
             print(f"[sim] episode: success={success} {json.dumps(per_side)} t={env.t:.1f}s "
                   f"policy_steps={n_pol} wall={res.wall_time:.1f}s")

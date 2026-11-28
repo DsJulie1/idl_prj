@@ -178,6 +178,12 @@ class FlowMatchingModel(nn.Module):
         use_pre_norm: bool = True,           # False = Post-Norm (legacy)
         use_ctx_norm: bool = True,           # False = no LayerNorm on context (legacy)
         use_done_in_flow: bool = False,      # True = Done flag in flow matching dim (legacy)
+
+        # --- IDL G47: cue-attention ICT encoder (replaces state_proj) ---
+        use_cue_attn: bool = False,
+        cue_attn_mode: str = "content",      # "task_phase" (proposal A) | "content"
+        cue_attn_heads: int = 4,
+        cue_attn_phase_dropout: float = 0.1,
     ):
         super().__init__()
         self.single_hand = single_hand
@@ -216,6 +222,14 @@ class FlowMatchingModel(nn.Module):
         # checkpoints (these become state_dict keys). They project / position-embed the ICTs.
         self.state_proj = nn.Linear(self.ict_dim, vision_embed_dim)
         self.state_pos_emb = nn.Parameter(torch.randn(1, max_ict, vision_embed_dim))
+
+        self.use_cue_attn = use_cue_attn
+        if self.use_cue_attn:
+            from training.CueAttention import CueAttention
+            self.cue_attn = CueAttention(self.ict_dim, vision_embed_dim, mode=cue_attn_mode,
+                                         n_heads=cue_attn_heads, phase_dropout=cue_attn_phase_dropout)
+            self.cue_names = self.cue_attn.cue_names
+            del self.state_proj
         
         # Explicit 3D PCD Features
         if self.use_pcd_features:
@@ -329,6 +343,8 @@ class FlowMatchingModel(nn.Module):
         t: torch.Tensor,
         x_pcd: Optional[torch.Tensor] = None,
         anchor_uv: Optional[torch.Tensor] = None, 
+        task_id: Optional[torch.Tensor] = None,   # (B,) long, used only with use_cue_attn
+        phase_id: Optional[torch.Tensor] = None,  # (B,) long, used only with cue_attn_mode=task_phase
     ) -> Dict[str, torch.Tensor]:
 
         B = x_rgb.shape[0]
@@ -340,7 +356,12 @@ class FlowMatchingModel(nn.Module):
 
         # 2. ICTs (With Optional 3D PCD Fusion)
         T_ict = x_ict.size(1)
-        ict_tokens = self.state_proj(x_ict)
+        if self.use_cue_attn:
+            a_out = self.cue_attn(x_ict, ict_mask, task_id, phase_id)
+            out_dict["cue_attn"] = a_out["attn"]           # (B, token_types, components)
+            ict_tokens = a_out["tokens"]
+        else:
+            ict_tokens = self.state_proj(x_ict)
 
         if self.use_pcd_features and x_pcd is not None:
             # x_pcd shape is (B, T_ict, 64, 3), fallback check for dummy 1D tensor
