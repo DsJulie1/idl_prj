@@ -135,7 +135,17 @@ class ICTPolicy:
             use_pre_norm=tcfg.get("use_pre_norm", True),
             use_ctx_norm=tcfg.get("use_ctx_norm", True),
             use_done_in_flow=self.use_done_in_flow,
+            # phase-adaptive spatial encoder (absent in released configs -> the original linear projection)
+            spatial_encoder=tcfg.get("spatial_encoder", "linear"),
+            n_tasks=tcfg.get("n_tasks", 1),
+            cond_on_phase=tcfg.get("cond_on_phase", True),
+            cond_on_task=tcfg.get("cond_on_task", False),
+            cond_dim=tcfg.get("cond_dim", 32),
+            gate_hidden=tcfg.get("gate_hidden", 128),
         ).to(device)
+        self.uses_phase = bool(getattr(self.model, "uses_phase", False))
+        self.phase_rules = tcfg.get("phase_rules") or {}     # thresholds the phase labels were trained with
+        self.task_id = int(tcfg.get("task_id", 0))
         self.model.load_state_dict(state_dict, strict=True)
         self.model.eval()
 
@@ -270,6 +280,7 @@ class ICTPolicy:
         x_ict: torch.Tensor,
         ict_mask: torch.Tensor,
         anchor_uv: Optional[torch.Tensor] = None,   # required iff use_region_attn
+        phase: Optional[List[int]] = None,          # phase id per controlled hand (utils/phase.py); None = unknown
     ) -> Tuple[Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]], float]:
         """Solve the flow ODE and unpack the future hand trajectory.
 
@@ -280,10 +291,14 @@ class ICTPolicy:
         x_t = self.noise.clone()
         dt = 1.0 / self.num_inference_steps
         out = None
+        x_phase = None
+        if phase is not None:
+            x_phase = torch.as_tensor(phase, dtype=torch.long, device=self.device).view(1, -1)
+        x_task = torch.full((1,), self.task_id, dtype=torch.long, device=self.device)
         for i in range(self.num_inference_steps):                  # forward Euler ODE integration
             t = torch.full((1, 1), i * dt, device=self.device)
             out = self.model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask,
-                             x_t=x_t, t=t, anchor_uv=anchor_uv)
+                             x_t=x_t, t=t, anchor_uv=anchor_uv, x_phase=x_phase, x_task=x_task)
             x_t = x_t + out["v_pred"] * dt
 
         a = x_t[0].cpu().numpy()  # (K, action_dim)

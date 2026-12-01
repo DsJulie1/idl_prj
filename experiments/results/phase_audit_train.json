@@ -1,0 +1,1285 @@
+{
+ "subset": "train",
+ "rules": {
+  "near_bread": 0.12,
+  "pickup_radius": 0.05,
+  "min_grasp_s": 0.2,
+  "near_plate": 0.15,
+  "debounce_on_s": 0.1,
+  "debounce_off_s": 0.1,
+  "sticky_release": true
+ },
+ "audit": {
+  "n_demos": 49,
+  "ordered_share": 0.9591836734693877,
+  "mean_segments": 3.938775510204082,
+  "mean_frac": {
+   "unknown": 0.0,
+   "approach": 0.284744545689988,
+   "grasp": 0.08170054230941708,
+   "transport": 0.5719102131928357,
+   "release": 0.06164469880775887
+  },
+  "per_demo": [
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.23605150214592274,
+     "grasp": 0.09227467811158799,
+     "transport": 0.6394849785407726,
+     "release": 0.032188841201716736
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_003_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.29750479846449135,
+     "grasp": 0.028790786948176585,
+     "transport": 0.5796545105566219,
+     "release": 0.09404990403071017
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_045_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.25084745762711863,
+     "grasp": 0.103954802259887,
+     "transport": 0.6237288135593221,
+     "release": 0.021468926553672316
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_024_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.29904306220095694,
+     "grasp": 0.09449760765550239,
+     "transport": 0.5741626794258373,
+     "release": 0.03229665071770335
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_025_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 1.0,
+     "grasp": 0.0,
+     "transport": 0.0,
+     "release": 0.0
+    },
+    "n_segments": 1,
+    "sequence": [
+     "approach"
+    ],
+    "full_ordered": false,
+    "demo": "mps_serve_bread_044_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.32882882882882886,
+     "grasp": 0.09279279279279279,
+     "transport": 0.5351351351351351,
+     "release": 0.043243243243243246
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_012_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.3249630723781389,
+     "grasp": 0.14918759231905465,
+     "transport": 0.5096011816838996,
+     "release": 0.01624815361890694
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_036_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.29931972789115646,
+     "grasp": 0.10068027210884353,
+     "transport": 0.5755102040816327,
+     "release": 0.024489795918367346
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_031_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.30564102564102563,
+     "grasp": 0.12410256410256411,
+     "transport": 0.5271794871794871,
+     "release": 0.043076923076923075
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_019_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.3173374613003096,
+     "grasp": 0.04489164086687306,
+     "transport": 0.5541795665634675,
+     "release": 0.08359133126934984
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_055_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2357630979498861,
+     "grasp": 0.11845102505694761,
+     "transport": 0.60250569476082,
+     "release": 0.04328018223234624
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_004_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.1991657977059437,
+     "grasp": 0.11783107403545359,
+     "transport": 0.6246089676746611,
+     "release": 0.058394160583941604
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_002_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.24041811846689895,
+     "grasp": 0.036585365853658534,
+     "transport": 0.6010452961672473,
+     "release": 0.12195121951219512
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_056_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2513144058885384,
+     "grasp": 0.10410094637223975,
+     "transport": 0.6109358569926393,
+     "release": 0.033648790746582544
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_018_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2699167657550535,
+     "grasp": 0.09036860879904875,
+     "transport": 0.5885850178359097,
+     "release": 0.05112960760998811
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_022_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2912332838038633,
+     "grasp": 0.1188707280832095,
+     "transport": 0.5468053491827637,
+     "release": 0.04309063893016345
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_037_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.20967741935483872,
+     "grasp": 0.10138248847926268,
+     "transport": 0.6336405529953917,
+     "release": 0.055299539170506916
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_001_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2701664532650448,
+     "grasp": 0.10755441741357234,
+     "transport": 0.5928297055057619,
+     "release": 0.029449423815621
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_029_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.25380228136882127,
+     "grasp": 0.08935361216730038,
+     "transport": 0.6131178707224335,
+     "release": 0.043726235741444866
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_007_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.25601750547045954,
+     "grasp": 0.10284463894967177,
+     "transport": 0.5667396061269147,
+     "release": 0.07439824945295405
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_020_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.38188277087033745,
+     "grasp": 0.06039076376554174,
+     "transport": 0.5577264653641207,
+     "release": 0.0
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "approach"
+    ],
+    "full_ordered": false,
+    "demo": "mps_serve_bread_049_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.29243119266055045,
+     "grasp": 0.11123853211009174,
+     "transport": 0.5584862385321101,
+     "release": 0.03784403669724771
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_023_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.24882629107981222,
+     "grasp": 0.12089201877934272,
+     "transport": 0.6126760563380281,
+     "release": 0.017605633802816902
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_027_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.26177285318559557,
+     "grasp": 0.09556786703601108,
+     "transport": 0.6052631578947368,
+     "release": 0.037396121883656507
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_038_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.26666666666666666,
+     "grasp": 0.04504504504504504,
+     "transport": 0.6,
+     "release": 0.08828828828828829
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_047_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.34530938123752497,
+     "grasp": 0.043912175648702596,
+     "transport": 0.5449101796407185,
+     "release": 0.0658682634730539
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_059_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.25771812080536916,
+     "grasp": 0.11275167785234899,
+     "transport": 0.5691275167785235,
+     "release": 0.06040268456375839
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_033_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.25500667556742324,
+     "grasp": 0.10146862483311081,
+     "transport": 0.5887850467289719,
+     "release": 0.05473965287049399
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_026_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.28867924528301886,
+     "grasp": 0.04150943396226415,
+     "transport": 0.5886792452830188,
+     "release": 0.08113207547169811
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_054_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.28178368121442127,
+     "grasp": 0.07590132827324478,
+     "transport": 0.6015180265654649,
+     "release": 0.04079696394686907
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_010_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.22107438016528927,
+     "grasp": 0.03925619834710744,
+     "transport": 0.5929752066115702,
+     "release": 0.14669421487603307
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_039_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.29174664107485604,
+     "grasp": 0.05182341650671785,
+     "transport": 0.5777351247600768,
+     "release": 0.07869481765834933
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_048_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2857142857142857,
+     "grasp": 0.04633204633204633,
+     "transport": 0.5733590733590733,
+     "release": 0.0945945945945946
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_051_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.19175257731958764,
+     "grasp": 0.041237113402061855,
+     "transport": 0.6536082474226804,
+     "release": 0.1134020618556701
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_041_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2434017595307918,
+     "grasp": 0.11339198435972629,
+     "transport": 0.592375366568915,
+     "release": 0.05083088954056696
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_014_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.20235756385068762,
+     "grasp": 0.12082514734774066,
+     "transport": 0.6365422396856582,
+     "release": 0.04027504911591356
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_013_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.3135198135198135,
+     "grasp": 0.10839160839160839,
+     "transport": 0.5268065268065268,
+     "release": 0.05128205128205128
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_008_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.27184466019417475,
+     "grasp": 0.02912621359223301,
+     "transport": 0.6213592233009708,
+     "release": 0.07766990291262135
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_046_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.26046511627906976,
+     "grasp": 0.037209302325581395,
+     "transport": 0.5930232558139535,
+     "release": 0.10930232558139535
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_040_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2770167427701674,
+     "grasp": 0.0213089802130898,
+     "transport": 0.6301369863013698,
+     "release": 0.0715372907153729
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_060_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.24517374517374518,
+     "grasp": 0.09845559845559845,
+     "transport": 0.583011583011583,
+     "release": 0.07335907335907337
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_006_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.22842639593908629,
+     "grasp": 0.028764805414551606,
+     "transport": 0.45516074450084604,
+     "release": 0.2876480541455161
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_050_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.27524752475247527,
+     "grasp": 0.13267326732673268,
+     "transport": 0.5564356435643565,
+     "release": 0.03564356435643564
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_015_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.2800528401585205,
+     "grasp": 0.09114927344782034,
+     "transport": 0.5984147952443857,
+     "release": 0.03038309114927345
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_030_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.24014336917562723,
+     "grasp": 0.07347670250896057,
+     "transport": 0.5752688172043011,
+     "release": 0.1111111111111111
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_042_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.29750778816199375,
+     "grasp": 0.03582554517133956,
+     "transport": 0.5841121495327103,
+     "release": 0.08255451713395638
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_057_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.27702702702702703,
+     "grasp": 0.10540540540540541,
+     "transport": 0.5608108108108109,
+     "release": 0.05675675675675676
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_034_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.23746701846965698,
+     "grasp": 0.10817941952506596,
+     "transport": 0.6200527704485488,
+     "release": 0.03430079155672823
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_016_vrs"
+   },
+   {
+    "frac": {
+     "unknown": 0.0,
+     "approach": 0.29545454545454547,
+     "grasp": 0.09330143540669857,
+     "transport": 0.5657894736842105,
+     "release": 0.045454545454545456
+    },
+    "n_segments": 4,
+    "sequence": [
+     "approach",
+     "grasp",
+     "transport",
+     "release"
+    ],
+    "full_ordered": true,
+    "demo": "mps_serve_bread_032_vrs"
+   }
+  ]
+ },
+ "sweep": [
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.03,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.05,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.08,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.03,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.05,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.08,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.03,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.05,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.08,
+   "near_plate": 0.2,
+   "ordered_share": 0.9795918367346939,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.2828233509243376,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06356589357340936
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.03,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.03,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.05,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.05,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.08,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.08,
+   "pickup_radius": 0.08,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.03,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.03,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.05,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.05,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.08,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.12,
+   "pickup_radius": 0.08,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.03,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.03,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.06883222033845678,
+    "transport": 0.5847785351637963,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.05,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.05,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.08170054230941708,
+    "transport": 0.5719102131928357,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.08,
+   "near_plate": 0.12,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06164469880775887
+   }
+  },
+  {
+   "near_bread": 0.16,
+   "pickup_radius": 0.08,
+   "near_plate": 0.15,
+   "ordered_share": 0.9591836734693877,
+   "mean_segments": 3.938775510204082,
+   "frac": {
+    "unknown": 0.0,
+    "approach": 0.284744545689988,
+    "grasp": 0.0998203367561561,
+    "transport": 0.553790418746097,
+    "release": 0.06164469880775887
+   }
+  }
+ ]
+}

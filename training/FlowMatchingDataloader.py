@@ -167,6 +167,13 @@ class FlowMatchingDataloader(Dataset):
         # --- Legacy Compatibility Switches ---
         use_legacy_image_loading: bool = False,   # True: read from JSON abs path at original res
         use_legacy_rng: bool = False,             # True: deterministic RNG per sample (seed + idx*N)
+
+        # --- Phase-adaptive extensions (utils/phase.py; mid-term report Sec. 3.5) ---
+        cache_json: bool = False,                 # keep slimmed training_data.json dicts in RAM (index build reads them anyway)
+        phase_rules: Optional[Dict] = None,       # PhaseRuleConfig overrides (thresholds chosen on TRAIN demos only)
+        return_future_phase: bool = False,        # also return y_phase_future (K, num_hands): phase of each target step
+        aug_phase_dropout: float = 0.0,           # train-time: replace the phase input by UNKNOWN with this probability
+        task_id: int = 0,                         # task index for multi-task conditioning
     ):
         super().__init__()
         assert pred_horizon >= 1, "pred_horizon must be >= 1"
@@ -211,8 +218,18 @@ class FlowMatchingDataloader(Dataset):
         # Token Dimension:[TypeID(1) + Pose_in_Ref(9) + HandL_in_This(9) + (Optional HandR_in_This(9)) + Flag(1)]
         self.ict_dim = 20 if self.single_hand else 29
 
+        self.cache_json = cache_json
+        self.phase_rules = phase_rules or {}
+        self.return_future_phase = return_future_phase
+        self.aug_phase_dropout = float(aug_phase_dropout)
+        self.task_id = int(task_id)
+        self.hand_sides = [self.single_hand_side] if self.single_hand else ["left", "right"]
+        self._cache: Dict[str, dict] = {}
+        self._phase: Dict[str, List[int]] = {}    # json path -> phase per hand side
+
         self.samples: List[str] = []
         self._build_index()
+        self._label_phases()
 
         print(f"[FlowMatchingDataloader] Built {len(self.samples)} samples.")
         print(f"  - Hand Method  : {self.hand_tracking_method} (key='{self.hand_entity_key}')")
@@ -230,22 +247,64 @@ class FlowMatchingDataloader(Dataset):
     # ---------------------
     def _build_index(self):
         self.samples.clear()
+        self._session_frames: List[List[str]] = []      # every readable frame per session, in time order
         for spec in self.sessions:
             all_data_dir = os.path.join(spec.mps_path, "preprocess", "all_data")
             if not os.path.isdir(all_data_dir):
                 continue
 
             frame_names = sorted([d for d in os.listdir(all_data_dir) if d.isdigit()])
+            sess = []
             for fn in frame_names:
                 jpath = os.path.join(all_data_dir, fn, JSON_NAME)
                 if not os.path.exists(jpath):
                     continue
 
                 d0 = read_json(jpath)
-                if d0 is None or not self._frame_has_required_fields(d0):
+                if d0 is None:
+                    continue
+                if self.cache_json:
+                    self._cache[jpath] = self._slim(d0)
+                sess.append(jpath)
+                if not self._frame_has_required_fields(d0):
                     continue
 
                 self.samples.append(jpath)
+            self._session_frames.append(sess)
+
+    def _slim(self, d: dict) -> dict:
+        """What the dataloader reads from a training_data.json (drops the ablation hand sources)."""
+        ents = d.get("entities", {}) or {}
+        obs = d.get("obs", {}) or {}
+        keep_obs = {k: obs[k] for k in ("rgb_path", "rgb_WoArm_WArmObjKpts_path", "objects_kpts") if k in obs}
+        if self.img_name:
+            k_img = os.path.splitext(self.img_name)[0] + "_path"
+            if k_img in obs:
+                keep_obs[k_img] = obs[k_img]
+        return {"metadata": d.get("metadata", {}), "obs": keep_obs,
+                "entities": {self.hand_entity_key: ents.get(self.hand_entity_key), "objects": ents.get("objects", {})}}
+
+    def _read(self, path: str) -> Optional[dict]:
+        """read_json with the in-memory cache (identical content for the fields the loader uses)."""
+        if self.cache_json:
+            d = self._cache.get(path)
+            if d is not None or not os.path.exists(path):
+                return d
+        return read_json(path)
+
+    def _label_phases(self):
+        """Causal rule-based phase of every frame (utils/phase.py), per hand side, demo by demo."""
+        from utils.phase import PhaseRuleConfig, label_demo_frames
+        cfg = PhaseRuleConfig.from_dict(self.phase_rules)
+        for sess in self._session_frames:
+            frames = [self._read(p) or {} for p in sess]
+            per_side = [label_demo_frames(frames, hand_side=s, hand_key=self.hand_entity_key, cfg=cfg)
+                        for s in self.hand_sides]
+            for i, p in enumerate(sess):
+                self._phase[p] = [per_side[h][i] for h in range(len(self.hand_sides))]
+
+    def phase_of(self, json_path: str) -> List[int]:
+        return self._phase.get(json_path, [0] * len(self.hand_sides))
 
     def _frame_has_required_fields(self, d: dict) -> bool:
         if not isinstance(d, dict): return False
@@ -482,7 +541,7 @@ class FlowMatchingDataloader(Dataset):
 
         for k in range(1, K + 1):
             fut_idx = k * stride 
-            dk = read_json(self._get_future_json_path(json_path0, fut_idx))
+            dk = self._read(self._get_future_json_path(json_path0, fut_idx))
             
             # Forward Fill if JSON is missing
             if not dk:
@@ -606,6 +665,24 @@ class FlowMatchingDataloader(Dataset):
     # ---------------------
     # Images Loader
     # ---------------------
+    @staticmethod
+    def _resolve_img(img_path: str, d: dict) -> str:
+        """Image paths in training_data.json are relative to where preprocessing ran (./data/...).
+        If that does not resolve from the current directory, look next to the JSON itself: a missing
+        image would otherwise be read as an all-black frame without any error."""
+        if img_path and os.path.exists(img_path):
+            return img_path
+        jp = d.get("_json_path")
+        if jp and img_path:
+            alt = os.path.join(os.path.dirname(jp), os.path.basename(img_path))
+            if os.path.exists(alt):
+                return alt
+        if img_path and not getattr(FlowMatchingDataloader, "_warned_missing_img", False):
+            FlowMatchingDataloader._warned_missing_img = True
+            print(f"[FlowMatchingDataloader] WARNING: image not found ({img_path}); it will be read as black. "
+                  f"Run from the repo root or check the data path.")
+        return img_path
+
     def _load_image_tensor(self, d0: dict, idx: int) -> torch.Tensor:
         if not self.img_name:
             return torch.zeros((3, self.H, self.W), dtype=torch.float32)
@@ -613,7 +690,7 @@ class FlowMatchingDataloader(Dataset):
         # --- Path Resolution ---
         if self.use_legacy_image_loading:
             # Legacy: read absolute path from JSON, load at original resolution
-            img_path = d0.get("obs", {}).get("rgb_WoArm_WArmObjKpts_path", "")
+            img_path = self._resolve_img(d0.get("obs", {}).get("rgb_WoArm_WArmObjKpts_path", ""), d0)
             md = d0.get("metadata", {})
             h0 = int(md.get("h", 640) or 640)
             w0 = int(md.get("w", 640) or 640)
@@ -621,7 +698,7 @@ class FlowMatchingDataloader(Dataset):
         else:
             # New: construct path from frame_dir + img_name, load at target resolution
             frame_dir = os.path.dirname(d0["obs"]["rgb_path"])
-            img_path = os.path.join(frame_dir, self.img_name)
+            img_path = self._resolve_img(os.path.join(frame_dir, self.img_name), d0)
             rgb = cv2.cvtColor(safe_imread_rgb(img_path, self.H, self.W), cv2.COLOR_BGR2RGB)
 
         # --- RNG Strategy ---
@@ -659,7 +736,8 @@ class FlowMatchingDataloader(Dataset):
     # ---------------------
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         json_path0 = self.samples[idx]
-        d0 = read_json(json_path0)
+        d0 = self._read(json_path0)
+        d0["_json_path"] = json_path0
 
         # 1. Temporal Speed Perturbation: Safe Dynamic Stride Sample
         stride = 1
@@ -685,7 +763,9 @@ class FlowMatchingDataloader(Dataset):
             if np.random.rand() < AUG_INTERP_PROB:
                 alpha = np.random.rand()
 
-        d1 = read_json(json_path1) if alpha > 0 else d0
+        d1 = self._read(json_path1) if alpha > 0 else d0
+        if alpha > 0 and d1 is not None:
+            d1["_json_path"] = json_path1
         d_vis = d1 if alpha > 0.5 else d0  # Use visually closer frame for image
 
         # 3. Load Visual Representation
@@ -726,11 +806,27 @@ class FlowMatchingDataloader(Dataset):
             "anchor_uv": torch.from_numpy(anchor_uv).float(),
         }
 
+        # 5b. Manipulation phase of the CURRENT frame (causal rules, utils/phase.py) + task id
+        phase = list(self.phase_of(json_path0))
+        if self.enable_augmentation and self.aug_phase_dropout > 0 and np.random.rand() < self.aug_phase_dropout:
+            phase = [0] * len(phase)
+        out["x_phase"] = torch.tensor(phase, dtype=torch.long)
+        out["x_task"] = torch.tensor(self.task_id, dtype=torch.long)
+        if self.return_future_phase:
+            # phase of each target step t + k*stride (offline scoring only: report Sec. 4.2)
+            fut, last = [], list(self.phase_of(json_path0))
+            for k in range(1, self.pred_horizon + 1):
+                pk = self._get_future_json_path(json_path0, k * stride)
+                if pk in self._phase:
+                    last = self._phase[pk]
+                fut.append(last)
+            out["y_phase_future"] = torch.tensor(fut, dtype=torch.long)   # (K, num_hands)
+
         # 6. Temporal Contrastive Target Extraction (t + K)
         if self.use_aux_temporal_contrastive:
             future_idx_offset = self.pred_horizon * stride
             future_path = self._get_future_json_path(json_path0, future_idx_offset)
-            d_fut = read_json(future_path)
+            d_fut = self._read(future_path)
 
             if not d_fut:
                 d_fut = d0

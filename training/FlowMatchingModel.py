@@ -21,6 +21,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from typing import Dict, Tuple, Optional
 
+from training.PhaseAdaptiveEncoder import SPATIAL_ENCODERS, ConditionEmbedding, CueWeightingEncoder
+
 # ------------------------------------------------------------
 # 1. Positional Embeddings
 # ------------------------------------------------------------
@@ -178,6 +180,15 @@ class FlowMatchingModel(nn.Module):
         use_pre_norm: bool = True,           # False = Post-Norm (legacy)
         use_ctx_norm: bool = True,           # False = no LayerNorm on context (legacy)
         use_done_in_flow: bool = False,      # True = Done flag in flow matching dim (legacy)
+
+        # --- Phase-adaptive spatial encoder (report Sec. 3.4; training/PhaseAdaptiveEncoder.py) ---
+        spatial_encoder: str = "linear",     # linear (B0) | static (S) | gate (G) | attn (A) | phase_token (B2)
+        n_phases: int = 5,                   # utils/phase.py: unknown, approach, grasp, transport, release
+        n_tasks: int = 1,
+        cond_on_phase: bool = True,          # T+P (True) vs T (False, needs cond_on_task)
+        cond_on_task: bool = False,          # task embedding (multi-task training)
+        cond_dim: int = 32,
+        gate_hidden: int = 128,
     ):
         super().__init__()
         self.single_hand = single_hand
@@ -216,7 +227,30 @@ class FlowMatchingModel(nn.Module):
         # checkpoints (these become state_dict keys). They project / position-embed the ICTs.
         self.state_proj = nn.Linear(self.ict_dim, vision_embed_dim)
         self.state_pos_emb = nn.Parameter(torch.randn(1, max_ict, vision_embed_dim))
-        
+
+        # Phase-adaptive ICT encoding (B0 = "linear" keeps exactly the released architecture)
+        if spatial_encoder not in SPATIAL_ENCODERS:
+            raise ValueError(f"spatial_encoder must be one of {SPATIAL_ENCODERS}, got {spatial_encoder}")
+        self.spatial_encoder = spatial_encoder
+        self.n_phase_slots = self.num_hands
+        self.uses_phase = spatial_encoder in ("gate", "attn", "phase_token") and cond_on_phase
+        self.uses_task = spatial_encoder in ("gate", "attn", "phase_token") and cond_on_task
+        self.cond = None
+        if spatial_encoder in ("gate", "attn", "phase_token"):
+            if not (cond_on_phase or cond_on_task):
+                raise ValueError(f"spatial_encoder={spatial_encoder} needs cond_on_phase and/or cond_on_task")
+            self.cond = ConditionEmbedding(n_phases, self.n_phase_slots, n_tasks, cond_dim,
+                                           cond_on_phase=cond_on_phase, cond_on_task=cond_on_task)
+        self.cue_encoder = None
+        if spatial_encoder in ("static", "gate", "attn"):
+            self.cue_encoder = CueWeightingEncoder(spatial_encoder, self.ict_dim, vision_embed_dim,
+                                                   self.cond if spatial_encoder != "static" else None,
+                                                   cond_dim=cond_dim, gate_hidden=gate_hidden)
+        if spatial_encoder == "phase_token":
+            # B2: phase/task information as one extra context token, no re-weighting of the ICTs
+            self.phase_token_proj = nn.Sequential(nn.Linear(self.cond.out_dim, vision_embed_dim), nn.Mish(),
+                                                  nn.Linear(vision_embed_dim, vision_embed_dim))
+
         # Explicit 3D PCD Features
         if self.use_pcd_features:
             self.pcd_encoder = MiniPointNet(out_dim=vision_embed_dim)
@@ -328,19 +362,24 @@ class FlowMatchingModel(nn.Module):
         x_t: torch.Tensor,         
         t: torch.Tensor,
         x_pcd: Optional[torch.Tensor] = None,
-        anchor_uv: Optional[torch.Tensor] = None, 
+        anchor_uv: Optional[torch.Tensor] = None,
+        x_phase: Optional[torch.Tensor] = None,   # (B, num_hands) long phase ids (utils/phase.py); None = unknown
+        x_task: Optional[torch.Tensor] = None,    # (B,) long task ids (multi-task only)
     ) -> Dict[str, torch.Tensor]:
 
         B = x_rgb.shape[0]
         out_dict = {}
 
         # 1. Vision Tokens
-        vis_tokens = self.rgb_embed(x_rgb)  
+        vis_tokens = self.rgb_embed(x_rgb)
         N_vis = vis_tokens.size(1)
 
         # 2. ICTs (With Optional 3D PCD Fusion)
         T_ict = x_ict.size(1)
-        ict_tokens = self.state_proj(x_ict)
+        if self.cue_encoder is not None:
+            ict_tokens = self.cue_encoder(x_ict, self.state_proj, x_phase=x_phase, x_task=x_task)
+        else:
+            ict_tokens = self.state_proj(x_ict)
 
         if self.use_pcd_features and x_pcd is not None:
             # x_pcd shape is (B, T_ict, 64, 3), fallback check for dummy 1D tensor
@@ -351,11 +390,17 @@ class FlowMatchingModel(nn.Module):
         ict_tokens = ict_tokens + self.state_pos_emb[:, :T_ict, :]
 
         # 3. Context & Masking
-        ctx = torch.cat([ict_tokens, vis_tokens], dim=1) 
-        ctx = self.ctx_norm(ctx) 
-        
+        extra_tokens, extra_pad = [], []
+        if self.spatial_encoder == "phase_token":
+            c = self.cond(B, x_rgb.device, x_phase, x_task)
+            extra_tokens.append(self.phase_token_proj(c).unsqueeze(1).to(ict_tokens.dtype))
+            extra_pad.append(torch.zeros((B, 1), dtype=torch.bool, device=x_rgb.device))
+        n_state = T_ict + len(extra_tokens)
+        ctx = torch.cat([ict_tokens, *extra_tokens, vis_tokens], dim=1)
+        ctx = self.ctx_norm(ctx)
+
         vis_pad = torch.zeros((B, N_vis), dtype=torch.bool, device=x_rgb.device)
-        ctx_pad = torch.cat([~ict_mask, vis_pad], dim=1) 
+        ctx_pad = torch.cat([~ict_mask, *extra_pad, vis_pad], dim=1)
 
         # 4. Action Query
         t_emb = self.time_mlp(t)
@@ -365,7 +410,7 @@ class FlowMatchingModel(nn.Module):
         # 5. Region Attention Bias
         spatial_attn_bias = None
         if self.use_region_attn and anchor_uv is not None:
-            spatial_attn_bias = self._generate_spatial_bias(anchor_uv, T_ict, N_vis)
+            spatial_attn_bias = self._generate_spatial_bias(anchor_uv, n_state, N_vis)
 
         # 6. Transformer
         for blk in self.decoder:

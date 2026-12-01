@@ -1,0 +1,7 @@
+# large / generated
+data/
+checkpoints/
+runs/
+__pycache__/
+*.pyc
+.venv/

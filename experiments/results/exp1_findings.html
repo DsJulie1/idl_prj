@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exp. 1 Findings: Phase-Adaptive ICT</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* VOICE: a lab findings memo for teammates, same family as the group's "Findings and Trials" page: calm, factual, conclusion first.
+   IDEA: a results sheet pinned next to the other one; tables are the substance.
+   PICTURE: one ranked interval chart of per-arm success against the B0 line, then a stage funnel.
+   COLOUR and TYPE: warm paper ground, near-black ink, deep green for "fine", brick for "worse"; IBM Plex Sans + Plex Mono numbers.
+   LAYOUT: single 880px column, bordered summary card, section headings that state their point. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#f5f5f2,#16181a);--card:light-dark(#ffffff,#1e2124);--ink:light-dark(#1d2023,#e8e9e6);--mute:light-dark(#5d6368,#a3a8ac);
+ --line:light-dark(#dcdfdc,#33373b);--head:light-dark(#e6ece6,#253029);--good:light-dark(#2f7a52,#6cc495);--bad:light-dark(#a8432f,#e88a74);
+ --bar:light-dark(#b9c4bd,#4a5650);--b0:light-dark(#1d2023,#e8e9e6)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+main{max-width:880px;margin:0 auto;padding:clamp(28px,4vw,56px) max(5vw,16px) 64px}
+.kicker{font:500 13px/1.4 "IBM Plex Mono",monospace;color:var(--mute)}
+h1{font-size:clamp(32px,5vw,44px);line-height:1.08;margin:.3em 0 .4em;text-wrap:balance;font-weight:700}
+h2{font-size:24px;line-height:1.2;margin:2.2em 0 .6em;font-weight:600;text-wrap:balance}
+h3{font-size:17px;margin:0 0 .4em;font-weight:600}
+p,li{max-width:68ch}.lede{color:var(--mute)}
+hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px 24px}
+.card ul{margin:.4em 0 0;padding-left:1.2em}.card li{margin:.45em 0}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:16px}
+.tw{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{background:var(--head);text-align:left;font:500 12.5px/1.3 "IBM Plex Mono",monospace;color:var(--mute);padding:10px 12px;vertical-align:bottom}
+td{padding:10px 12px;border-top:1px solid var(--line);vertical-align:top}
+td.n,th.n{text-align:right;font-family:"IBM Plex Mono",monospace;white-space:nowrap}
+.good{color:var(--good)}.bad{color:var(--bad)}
+.note{font-size:13.5px;color:var(--mute)}
+code{font:13.5px "IBM Plex Mono",monospace;overflow-wrap:anywhere}
+/* interval chart */
+.ci{padding:18px 20px 12px}
+.row{display:grid;grid-template-columns:130px minmax(0,1fr) 92px;align-items:center;gap:12px;height:38px}
+.lab{font-size:14px;line-height:1.2}.lab small{display:block;color:var(--mute);font-size:12px}
+.trk{position:relative;height:100%}
+.trk .rng{position:absolute;top:50%;height:6px;margin-top:-3px;border-radius:3px;background:var(--bar)}
+.trk .pt{position:absolute;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--ink);border:2px solid var(--card)}
+.trk .pt.bad{background:var(--bad)}.trk .pt.ref{background:var(--mute)}
+.ref-line{position:absolute;top:0;bottom:0;border-left:1.5px dashed var(--mute)}
+.val{font:500 14px "IBM Plex Mono",monospace;text-align:right;white-space:nowrap}
+.axis{display:grid;grid-template-columns:130px minmax(0,1fr) 92px;gap:12px;font:12px "IBM Plex Mono",monospace;color:var(--mute);margin-top:4px}
+.axis div{position:relative;height:16px}.axis span{position:absolute;transform:translateX(-50%)}
+.steps{counter-reset:s;list-style:none;padding:0}.steps li{counter-increment:s;display:grid;grid-template-columns:36px minmax(0,1fr);margin:14px 0}
+.steps li::before{content:counter(s);font:600 18px "IBM Plex Mono",monospace;color:var(--good)}
+@media(max-width:600px){.row,.axis{grid-template-columns:84px minmax(0,1fr) 70px;gap:8px}.lab small{display:none}table{font-size:13px}
+ .stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 12px;padding-inline-start:9em;text-align:start}
+ .stack td::before{content:attr(data-l);float:inline-start;width:8.5em;margin-inline-start:-9em;font-size:12px;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main>
+<div class="kicker">IDL Group 47 · HumanEgo serve_bread · Exp. 1 status as of 30 Nov 2026</div>
+<h1>Phase-Adaptive ICT: Exp. 1 Findings</h1>
+<p class="lede">Does telling the policy which manipulation phase it is in (approach, grasp, transport, release), and letting it re-weight the object tokens by phase, improve closed-loop success? Five encoders, three training seeds each, all trained the same way. Benchmark: bimanual Trossen simulation with the tuned controller profile, 64 scenes (scene seeds 7777 / 8888 × 32) × 2 arms = 128 arm attempts per model per training seed, phase from the causal rule estimator. Main metric: <b>per-arm success</b> (that arm's bread ends on its plate). Offline check: action error on 12 held-out human demos.</p>
+<p class="note">Not the same benchmark as the single-arm "Findings and Trials" page: there it is 13 conditions with strict / placed; here it is the default scene, both arms, per-arm success. Numbers do not compare across the two pages.</p>
+
+<div class="card">
+<h3>Short version</h3>
+<ul>
+<li><b>Phase conditioning does not help in closed loop.</b> Static weights (S) tie the baseline: 58.6 % vs 58.1 % (p = 0.92). Every phase-conditioned variant is significantly worse: phase token B2 −10 points, gating G −23, component attention A −48.</li>
+<li><b>The more a model uses phase, the worse it does:</b> S ≈ B0 &gt; B2 &gt; G &gt; A. The ranking holds seed by seed: every G seed is below every B0 seed.</li>
+<li><b>Offline, all five are the same</b> (16.2 to 16.9 mm mean position error). A has the <i>lowest</i> offline error and the <i>lowest</i> closed-loop success. The models learned the human data equally well; they break on the robot.</li>
+<li><b>Failures come after the pickup.</b> Grasp is 99 to 100 % and lift 86 to 94 % for all models. The losses are in transport and placing.</li>
+<li><b>Candidate cause (not yet tested):</b> in the training data the bread token stays on the table while the hand carries the bread, but on the robot it moves with the gripper. Phase-weighted models learn to lean on the bread token exactly in transport and release, where training and deployment disagree.</li>
+</ul>
+</div>
+
+<h2>Five encoders, one change each</h2>
+<p>All five share the HumanEgo policy (15.2 M parameters, flow-matching action decoder, 50 future steps of position + 6-D rotation + grip). Only the step that turns the object tokens (ICT) into context changes. Each ICT token has a reference block (the entity's pose) and a relative block (the hand relative to that entity); α scales each block, α = 1 is the original model.</p>
+<div class="tw"><table class="stack">
+<thead><tr><th>Cond.</th><th>What it adds</th><th>Uses phase</th><th class="n">Extra params</th></tr></thead>
+<tbody>
+<tr><td>B0</td><td>Original ICT, shared linear projection (retrained here)</td><td>no</td><td class="n">0</td></tr>
+<tr><td>S</td><td>One learned α per token type and block, fixed over the episode</td><td>no</td><td class="n">10</td></tr>
+<tr><td>B2</td><td>Phase as an extra context token, no re-weighting</td><td>yes</td><td class="n">160,672</td></tr>
+<tr><td>G</td><td>α per token block from a small MLP of (phase, token type)</td><td>yes</td><td class="n">8,898</td></tr>
+<tr><td>A</td><td>Attention over the two blocks with a (phase, type) query; α<sub>ref</sub> + α<sub>rel</sub> = 2</td><td>yes</td><td class="n">29,888</td></tr>
+</tbody></table></div>
+<p class="note">Training for all: 80k steps, batch 32, AdamW 1e-4 with cosine decay, EMA 0.999, 49 training demos, 3 training seeds. S, G and A start exactly as B0 (α = 1). Phase labels on the 49 demos come from the same causal rules the robot uses: 96 % of demos run approach → grasp → transport → release in order (3.9 segments on average); frames are 28 % approach, 8 % grasp, 57 % transport, 6 % release.</p>
+
+<h2>Phase-conditioned encoders lose in closed loop</h2>
+<p>Per-arm success pooled over 3 training seeds × 128 arms (384 arms per model), with Wilson 95 % intervals. Dashed line: B0.</p>
+<div class="tw ci" id="ci" role="img" aria-label="Per-arm success with 95% intervals: REL 87.5, S 58.6, B0 58.1, B2 47.7, G 35.4, A 10.4"></div>
+
+<div class="tw"><table class="stack">
+<thead><tr><th>Cond.</th><th class="n">Per-arm % [95 % CI]</th><th class="n">Right %</th><th class="n">Left %</th><th class="n">Both arms %</th><th class="n">Diff vs B0 (pts)</th><th class="n">McNemar p</th></tr></thead>
+<tbody id="main"></tbody></table></div>
+<p class="note">Diff vs B0 shows the scene-bootstrap 95 % interval; sd over the three training seeds: B0 5.8, S 2.7, B2 10.2, G 10.5, A 12.0 points. Paired over (training seed, scene seed, scene). A difference counts only if McNemar p &lt; 0.05 and the bootstrap interval excludes 0. REL is the released checkpoint (one model, 128 arms), shown for scale only.</p>
+
+<h3 style="margin-top:22px">Per training seed</h3>
+<p>Per-arm success on scene seed 7777 / 8888 for each training seed. Seed spread is large for B2, G and A, but the ordering does not depend on one lucky seed.</p>
+<div class="tw"><table>
+<thead><tr><th>Cond.</th><th class="n">Seed 0</th><th class="n">Seed 1</th><th class="n">Seed 2</th></tr></thead>
+<tbody id="seeds"></tbody></table></div>
+<p class="note">A seeds 1 and 2 are near zero (transport 28 to 69 %, place 0 to 6 %), A seed 0 reaches 24 %. The learned α values of these runs (<code>cue_weights</code> in each run's <code>offline/heldout.json</code>) have not been inspected yet.</p>
+
+<h2>The losses are after the pickup</h2>
+<p>Share of arms that reach each stage. Every model finds and grasps the bread; the drop between models opens in transport and grows at placing.</p>
+<div class="tw"><table class="stack">
+<thead><tr><th>Cond.</th><th class="n">Grasp %</th><th class="n">Lift %</th><th class="n">Transport %</th><th class="n">Place %</th><th class="n">Lost after lift (pts)</th></tr></thead>
+<tbody id="funnel"></tbody></table></div>
+<p>The left arm is weaker for every model (B0: right 79.7 %, left 36.5 %). The left arm is the mirrored one, so this is a property of the bimanual setup, not of the encoders; all comparisons are paired, so it affects every model alike.</p>
+
+<h2>Offline, the five encoders are the same</h2>
+<p>Each held-out frame predicts 50 future hand positions; each is scored against where the human hand went, grouped by the phase of the target step. 12 held-out demos, mean over 3 training seeds.</p>
+<div class="tw"><table class="stack">
+<thead><tr><th>Cond.</th><th class="n">Mean (mm)</th><th class="n">k = 1</th><th class="n">k = 50</th><th class="n">Approach</th><th class="n">Grasp</th><th class="n">Transport</th><th class="n">Release</th><th class="n">Closed-loop %</th></tr></thead>
+<tbody id="off"></tbody></table></div>
+<p>The spread is 0.7 mm, against a 48-point spread in closed loop. A predicts the held-out human motion best and fails most on the robot. So training did not go wrong: the phase models fit the human data at least as well as B0. What differs is the input the robot gives them. REL has no row because it saw 11 of the 12 held-out demos during training.</p>
+
+<h2>Why phase may hurt: the bread token disagrees between data and robot</h2>
+<div class="two">
+<div class="card"><h3>In the training data</h3>
+<p>Preprocessing makes the bread the static "anchor" object and its latching step skips the anchor (<code>preprocess/DatasetGen.py</code>, lines 471 to 472). During transport the bread token still points at the spot on the table; the "hand relative to bread" block grows as the hand moves away. The teammates' audit counts 68 % of frames with a frozen bread token.</p></div>
+<div class="card"><h3>On the robot</h3>
+<p>The simulator reports the bread's real pose, so after the grasp the bread token travels with the gripper and "hand relative to bread" stays almost constant. The phase rules also mark release when the <i>bread</i> is near the plate; in the demos the frozen token never gets there, on the robot it does.</p></div>
+</div>
+<p>B0 sees the same mismatch but weights all tokens the same at every step. G and A are built to raise or lower the bread token's blocks by phase, and the phase where they learn to rely on it most (transport, 57 % of training frames) is the one where it behaves differently on the robot. That matches all three observations: fine grasps, losses from transport on, and the worst result for the model with the most freedom to re-weight (A).</p>
+<p class="note">This is a hypothesis. It is consistent with the data but has not been tested. The test is in the next steps.</p>
+
+<h2>Proposed report storyline</h2>
+<ol class="steps">
+<li><div><b>Setup and fair baseline.</b> Five encoders differing only in the ICT projection, identical training, 3 seeds, paired tests on the same scenes.</div></li>
+<li><div><b>Phase conditioning does not improve closed-loop success.</b> S ties B0; B2, G and A are significantly worse, ranked by how much they rely on phase.</div></li>
+<li><div><b>Offline accuracy does not predict closed-loop success.</b> All five equal on held-out human demos; A best offline, worst on the robot.</div></li>
+<li><div><b>Where and why it breaks.</b> Losses after pickup; the bread-token mismatch between data and robot, plus the result of the test below.</div></li>
+<li><div><b>Limits.</b> Simulation only, default scene only, retrained baseline below the released checkpoint, 3 seeds.</div></li>
+</ol>
+
+<h2>Caveats to settle before writing</h2>
+<ul>
+<li><b>Our B0 is weaker than the released checkpoint</b>: 58.1 % vs 87.5 %. Ours trained 80k steps on 49 demos (12 held out); the released one had a longer schedule and all 61 demos. The teammates' retrains matched the released checkpoint, so ask which recipe they used. All Exp. 1 comparisons are against our own B0, so they stay fair, but the report must say so.</li>
+<li><b>Controller profile:</b> evaluation uses the tuned profile, whose scripted grasp was tuned on scene seeds 7777 / 8888, the same seeds used here. It applies to all models alike, but success rates partly reflect the controller.</li>
+<li><b>Exp. 2 is running with G as "best"</b>: the pipeline only compared G against A. B0 vs G at 25 / 50 / 100 % data can show whether G closes the gap with less data, not that phase helps. S would be the fairer choice.</li>
+<li><b>Exp. 3 (phase robustness) is pending:</b> only the rule-phase rows exist so far.</li>
+<li><b>Offline error is the hand position only</b>, on 12 demos; it does not score rotation or the grip.</li>
+</ul>
+
+<h2>Next steps to choose from</h2>
+<div class="tw"><table class="stack">
+<thead><tr><th>Step</th><th>What it answers</th><th>Cost</th></tr></thead>
+<tbody>
+<tr><td>Freeze the bread token at its pickup pose after the grasp, at test time</td><td>Is the bread-token mismatch the cause? If G and A recover toward B0, yes</td><td>Small code change to <code>sim_eval.py</code>, ~15 min per run, no training</td></tr>
+<tr><td>Exp. 3: oracle / withheld / 30 % wrong / delayed phase for G and A</td><td>Is the phase estimate wrong on the robot, or does any phase input hurt?</td><td>Already in the pipeline, ~15 min per run per setting</td></tr>
+<tr><td>Inspect <code>cue_weights</code> of S, G, A</td><td>Did the phase models push the bread token's α toward 0 or 2 in transport?</td><td>Minutes, files exist</td></tr>
+<tr><td>Side-by-side rollout videos on scenes B0 wins and G loses</td><td>What the failure looks like</td><td>A few minutes per video</td></tr>
+<tr><td>Retrain with the latch fixed (bread token follows the hand in the data)</td><td>Does phase help once data and robot agree?</td><td>Full retrain of B0 and the best phase model, ~1 day</td></tr>
+<tr><td>Switch Exp. 2 from G to S</td><td>A data-efficiency result for the variant that ties B0</td><td>Restart Exp. 2</td></tr>
+</tbody></table></div>
+<p class="note">Sources: <code>experiments/results/exp1_main.md</code>, <code>offline_phase_err.md</code>, <code>phase_audit_train.json</code> and the per-seed sim_eval logs. Code changes (phase-adaptive encoder, phase labelling, experiment scripts) are on branch <code>phase-adaptive-experiments</code>, not committed yet.</p>
+</main>
+<script>
+{
+const M=[ // cond, model, perarm, lo, hi, sd, right, left, both, bothCI, grasp, lift, transport, place, diff, p
+ ["REL",87.5,80.7,92.2,"-",93.8,81.2,"75.0 [63.2, 84.0]",100.0,96.9,92.2,87.5,"-","-"],
+ ["B0",58.1,53.1,62.9,"5.8",79.7,36.5,"24.5 [18.9, 31.0]",99.7,93.2,80.5,58.1,"-","-"],
+ ["S",58.6,53.6,63.4,"2.7",72.4,44.8,"29.2 [23.2, 36.0]",100.0,92.2,77.9,58.6,"+0.5 [−3.9, +4.9]","0.917"],
+ ["B2",47.7,42.7,52.7,"10.2",68.2,27.1,"15.6 [11.2, 21.4]",100.0,94.3,74.0,47.7,"−10.4 [−15.6, −5.5]","0.0002"],
+ ["G",35.4,30.8,40.3,"10.5",52.6,18.2,"9.4 [6.0, 14.3]",99.2,91.9,76.3,35.4,"−22.7 [−27.1, −18.2]","1e-16"],
+ ["A",10.4,7.7,13.9,"12.0",14.6,6.2,"0.0 [0.0, 2.0]",100.0,86.2,52.6,10.4,"−47.7 [−52.3, −43.0]","4e-43"]];
+const sig=c=>["B2","G","A"].includes(c);
+const f=x=>typeof x==="number"?x.toFixed(1):x;
+document.getElementById("main").innerHTML=M.map(r=>`<tr><td>${r[0]}</td><td class="n">${f(r[1])} [${f(r[2])}, ${f(r[3])}]</td><td class="n">${f(r[5])}</td><td class="n">${f(r[6])}</td><td class="n">${r[7].split(" [")[0]}</td><td class="n ${sig(r[0])?"bad":""}">${r[12]}${sig(r[0])?" *":""}</td><td class="n">${r[13]}</td></tr>`).join("");
+document.getElementById("funnel").innerHTML=M.map(r=>`<tr><td>${r[0]}</td><td class="n">${f(r[8])}</td><td class="n">${f(r[9])}</td><td class="n">${f(r[10])}</td><td class="n">${f(r[11])}</td><td class="n ${sig(r[0])?"bad":""}">${(r[9]-r[11]).toFixed(1)}</td></tr>`).join("");
+const S=[["B0","58 / 62","50 / 53","58 / 67"],["S","58 / 62","55 / 56","56 / 64"],["B2","58 / 59","42 / 50","42 / 34"],["G","42 / 44","23 / 23","42 / 38"],["A","30 / 19","0 / 5","3 / 6"]];
+document.getElementById("seeds").innerHTML=S.map(r=>`<tr><td>${r[0]}</td>${r.slice(1).map(v=>`<td class="n">${v}</td>`).join("")}</tr>`).join("");
+const O=[["B0",16.8,3.9,24.8,13.3,15.9,18.1,18.0,58.1],["B2",16.3,3.8,24.1,12.6,13.8,17.7,17.7,47.7],["S",16.8,4.0,24.7,13.2,15.2,18.1,18.4,58.6],["G",16.9,3.9,24.9,13.0,14.2,18.6,17.5,35.4],["A",16.2,3.5,24.3,13.2,14.7,17.2,18.7,10.4]];
+document.getElementById("off").innerHTML=O.map(r=>`<tr><td>${r[0]}</td>${r.slice(1).map((v,i)=>`<td class="n">${v.toFixed(1)}${i===7?" %":""}</td>`).join("")}</tr>`).join("");
+const names={REL:"released ckpt",B0:"baseline",S:"static α",B2:"phase token",G:"phase gate",A:"phase attention"};
+const ord=[...M].sort((a,b)=>b[1]-a[1]);const x=v=>v+"%";
+const el=document.getElementById("ci");
+el.innerHTML=ord.map(r=>`<div class="row"><div class="lab">${r[0]}<small>${names[r[0]]}</small></div><div class="trk"><div class="ref-line" style="left:${x(58.1)}"></div><div class="rng" style="left:${x(r[2])};width:${x(r[3]-r[2])}"></div><div class="pt ${sig(r[0])?"bad":r[0]==="REL"?"ref":""}" style="left:${x(r[1])}"></div></div><div class="val">${f(r[1])} %</div></div>`).join("")
+ +`<div class="axis"><div></div><div>${[0,25,50,75,100].map(v=>`<span style="left:${v}%">${v}</span>`).join("")}</div><div></div></div>`;
+}
+</script>
+</body>
+</html>

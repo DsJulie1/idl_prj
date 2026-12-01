@@ -246,6 +246,25 @@ class TrainConfig:
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
     seed: int = 7
 
+    # --- Phase-adaptive ICT encoding (mid-term report Sec. 3.4-3.7; training/PhaseAdaptiveEncoder.py) ---
+    spatial_encoder: str = "linear"        # linear (B0) | phase_token (B2) | static (S) | gate (G) | attn (A)
+    cond_on_phase: bool = True
+    cond_on_task: bool = False
+    n_tasks: int = 1
+    task_id: int = 0
+    cond_dim: int = 32
+    gate_hidden: int = 128
+    phase_rules: dict = None               # utils/phase.PhaseRuleConfig overrides
+    aug_phase_dropout: float = 0.0         # train-time phase -> UNKNOWN probability
+
+    # --- Experiment protocol (experiments/README.md) ---
+    split_file: str = None                 # JSON from experiments/make_split.py: fixed eval demos + nested train order
+    train_frac: float = None               # first round(frac * N) demos of the split train order (0.25 / 0.5 / 1.0)
+    train_steps: int = None                # matched-update budget: epochs = ceil(train_steps / batches per epoch)
+    eval_max_batches: int = None           # cap the per-epoch held-out ODE evaluation
+    vis_eval: bool = True                  # render teacher-forced videos (slow; off for experiments)
+    cache_json: bool = False               # keep training_data.json in RAM (much faster target building)
+
 
 # =========================================================
 # -------- Utilities -------
@@ -279,7 +298,9 @@ def get_dataset_stats(mps_paths: list, cfg: TrainConfig) -> dict:
         centric_mode=cfg.centric_mode, frame_mode=cfg.frame_mode,
         action_mode=cfg.action_mode, img_name=cfg.img_name,
         max_ict=cfg.max_ict,
-        enable_augmentation=False, stats=None
+        enable_augmentation=False, stats=None,
+        hand_tracking_method=cfg.hand_tracking_method,
+        cache_json=cfg.cache_json, phase_rules=cfg.phase_rules,
     )
     all_pos =[]
     num_samples = len(tmp_ds)
@@ -304,6 +325,31 @@ def get_dataset_stats(mps_paths: list, cfg: TrainConfig) -> dict:
     stats = {"pos": {"mean": [float(x) for x in mean], "std":[float(x) for x in std]}}
     console.print(f"[green]Stats Computed![/]\n Mean: {stats['pos']['mean']}\n Std: {stats['pos']['std']}")
     return stats
+
+_STATS_KEYS = ("MPS_PATHS_TRAIN", "single_hand", "single_hand_side", "centric_mode", "frame_mode", "action_mode",
+               "img_name", "max_ict", "hand_tracking_method", "data_num")
+
+
+def _reuse_sibling_stats(cfg: TrainConfig):
+    """The statistics depend only on the training sessions and the data settings (no augmentation, fixed
+    sampling), so a sibling run in the same experiment folder with the same values already has the exact
+    result. Reusing it skips a ~20 min pass over every training frame per run."""
+    mine = asdict(cfg)
+    for cj in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(cfg.out_dir)), "*", "config.json"))):
+        sib = os.path.dirname(cj)
+        sp = os.path.join(sib, "dataset_stats.json")
+        if os.path.abspath(sib) == os.path.abspath(cfg.out_dir) or not os.path.exists(sp):
+            continue
+        try:
+            other = json.load(open(cj, encoding="utf-8"))
+            if all(other.get(k) == mine.get(k) for k in _STATS_KEYS):
+                stats = json.load(open(sp))
+                console.print(f"[bold green]Reusing dataset stats of {os.path.basename(sib)} (same training sessions)[/]")
+                return stats
+        except Exception:
+            continue
+    return None
+
 
 def get_lr_cosine_with_warmup(base_lr: float, step: int, warmup_steps: int, total_steps: int, min_lr_ratio: float) -> float:
     if total_steps <= 0: return base_lr
@@ -466,6 +512,8 @@ def train_one_epoch(
 
         st_in = _maybe_apply_state_noise(x_ict)
         anchor_uv = batch["anchor_uv"].to(cfg.device, non_blocking=True) if cfg.use_region_attn else None
+        x_phase = batch["x_phase"].to(cfg.device, non_blocking=True) if "x_phase" in batch else None
+        x_task = batch["x_task"].to(cfg.device, non_blocking=True) if "x_task" in batch else None
 
         # --- Aux Targets Assembly ---
         loss_targets = {"v_target": v_target}
@@ -479,8 +527,9 @@ def train_one_epoch(
 
         def _forward_and_loss():
             preds = model(
-                x_rgb=x_rgb, x_ict=st_in, ict_mask=ict_mask, 
-                x_t=x_t, t=t, x_pcd=x_pcd, anchor_uv=anchor_uv
+                x_rgb=x_rgb, x_ict=st_in, ict_mask=ict_mask,
+                x_t=x_t, t=t, x_pcd=x_pcd, anchor_uv=anchor_uv,
+                x_phase=x_phase, x_task=x_task,
             )
             loss_weights = {"w_pos": cfg.w_pos, "w_rot": cfg.w_rot, "w_g": cfg.w_g, "w_done": cfg.w_done, "w_flow": cfg.w_flow}
             loss_lambdas = {"lambda_foresight": cfg.w_foresight, "lambda_contrastive": cfg.w_contrastive}
@@ -594,10 +643,13 @@ def eval_ode_inference(
         
         dt = 1.0 / cfg.num_inference_steps
         anchor_uv = batch["anchor_uv"].to(cfg.device) if cfg.use_region_attn else None
+        x_phase = batch["x_phase"].to(cfg.device) if "x_phase" in batch else None
+        x_task = batch["x_task"].to(cfg.device) if "x_task" in batch else None
 
         for i in range(cfg.num_inference_steps):
             t_tensor = torch.full((B, 1), i * dt, device=cfg.device)
-            out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask, x_t=x_t, t=t_tensor, x_pcd=x_pcd, anchor_uv=anchor_uv)
+            out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask, x_t=x_t, t=t_tensor, x_pcd=x_pcd, anchor_uv=anchor_uv,
+                        x_phase=x_phase, x_task=x_task)
             x_t = x_t + out["v_pred"] * dt
 
         if cfg.single_hand:
@@ -641,7 +693,7 @@ def eval_ode_inference(
             # Independent BCE head (trajectory-level, not per-step)
             done_out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask,
                              x_t=x_t, t=torch.ones(B, 1, device=cfg.device),
-                             x_pcd=x_pcd, anchor_uv=anchor_uv)
+                             x_pcd=x_pcd, anchor_uv=anchor_uv, x_phase=x_phase, x_task=x_task)
             p_done_prob = torch.sigmoid(done_out["done_logit"])  # (B, 1)
             y_done_label = y_done[:, -1, :]  # (B, 1) — last step as GT
             done_correct += int(((p_done_prob > 0.5).float() == (y_done_label > 0.5).float()).sum().cpu())
@@ -750,6 +802,26 @@ def main(cfg: TrainConfig):
         cfg.MPS_PATHS_TRAIN = all_sessions[1:]
         console.print(f"[bold green]Task Mode:[/][white] Found {len(all_sessions)} sessions for {cfg.task}[/]")
 
+    # --- Fixed demonstration-level split + nested training subsets (experiments/make_split.py) ---
+    if cfg.split_file:
+        with open(cfg.split_file, "r") as f:
+            split = json.load(f)
+        root = os.path.join(cfg.data_root, cfg.task, split.get("source", "aria"))
+        cfg.MPS_PATHS_EVAL = [os.path.join(root, n) for n in split["eval"]]
+        order = split["train_order"]
+        n_tr = len(order) if cfg.train_frac is None else max(1, int(round(float(cfg.train_frac) * len(order))))
+        cfg.MPS_PATHS_TRAIN = [os.path.join(root, n) for n in order[:n_tr]]
+        missing = [p for p in cfg.MPS_PATHS_TRAIN + cfg.MPS_PATHS_EVAL if not os.path.isdir(p)]
+        if missing:
+            raise FileNotFoundError(f"{len(missing)} split sessions not found, e.g. {missing[:3]}")
+        console.print(f"[bold green]Split:[/] {cfg.split_file}  train={len(cfg.MPS_PATHS_TRAIN)} "
+                      f"(frac={cfg.train_frac})  eval={len(cfg.MPS_PATHS_EVAL)}")
+    elif cfg.train_frac is not None:
+        n_tr = max(1, int(round(float(cfg.train_frac) * len(cfg.MPS_PATHS_TRAIN))))
+        cfg.MPS_PATHS_TRAIN = cfg.MPS_PATHS_TRAIN[:n_tr]
+    if cfg.data_num is not None:   # normalization statistics from the sessions actually trained on
+        cfg.MPS_PATHS_TRAIN = cfg.MPS_PATHS_TRAIN[:cfg.data_num]
+
     # Convert paths to SessionSpec objects
     training_sessions = [MPSSessions(p) for p in cfg.MPS_PATHS_TRAIN]
     eval_sessions = [MPSSessions(p) for p in cfg.MPS_PATHS_EVAL]
@@ -765,7 +837,9 @@ def main(cfg: TrainConfig):
             stats = json.load(f)
         console.print(f"[bold green]Loaded existing stats from:[/] {stats_path}")
     else:
-        stats = get_dataset_stats(cfg.MPS_PATHS_TRAIN, cfg)
+        stats = _reuse_sibling_stats(cfg)
+        if stats is None:
+            stats = get_dataset_stats(cfg.MPS_PATHS_TRAIN, cfg)
         with open(stats_path, "w") as f:
             json.dump(stats, f, indent=4)
         console.print(f"[bold green]Saved computed stats to:[/] {stats_path}")
@@ -799,6 +873,8 @@ def main(cfg: TrainConfig):
         use_legacy_image_loading=cfg.use_legacy_image_loading,
         use_legacy_rng=cfg.use_legacy_rng,
         seed=cfg.seed, stats=stats,
+        cache_json=cfg.cache_json, phase_rules=cfg.phase_rules,
+        aug_phase_dropout=cfg.aug_phase_dropout, task_id=cfg.task_id,
     )
 
     ds_eval = FlowMatchingDataloader(
@@ -818,6 +894,7 @@ def main(cfg: TrainConfig):
         use_legacy_image_loading=cfg.use_legacy_image_loading,
         use_legacy_rng=cfg.use_legacy_rng,
         seed=cfg.seed, stats=stats,
+        cache_json=cfg.cache_json, phase_rules=cfg.phase_rules, task_id=cfg.task_id,
     )
 
     console.print(Panel(f"train samples={len(ds_train)}  eval samples={len(ds_eval)}", title="DATASET", expand=False))
@@ -846,7 +923,23 @@ def main(cfg: TrainConfig):
         use_pre_norm=cfg.use_pre_norm,
         use_ctx_norm=cfg.use_ctx_norm,
         use_done_in_flow=cfg.use_done_in_flow,
+        spatial_encoder=cfg.spatial_encoder,
+        n_tasks=cfg.n_tasks,
+        cond_on_phase=cfg.cond_on_phase,
+        cond_on_task=cfg.cond_on_task,
+        cond_dim=cfg.cond_dim,
+        gate_hidden=cfg.gate_hidden,
     ).to(cfg.device)
+    n_params = sum(p.numel() for p in model.parameters())
+    n_new = sum(p.numel() for n, p in model.named_parameters() if n.startswith(("cue_encoder", "cond.", "phase_token_proj")))
+    console.print(f"[bold]Spatial encoder[/]: {cfg.spatial_encoder}  params={n_params/1e6:.3f}M  (+{n_new} for phase/cue weighting)")
+
+    # --- matched-update budget ---
+    if cfg.train_steps:
+        cfg.epochs = int(math.ceil(cfg.train_steps / max(1, len(dl_train))))
+        console.print(f"[bold]Budget[/]: train_steps={cfg.train_steps} -> epochs={cfg.epochs} ({len(dl_train)} batches/epoch)")
+    with open(config_save_path, "w", encoding="utf-8") as f:     # re-save with the resolved epochs
+        json.dump(asdict(cfg), f, indent=4, ensure_ascii=False)
 
     opt = AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     ema = EMAModel(model, decay=cfg.ema_decay) if cfg.use_ema else None
@@ -890,7 +983,7 @@ def main(cfg: TrainConfig):
 
         if ep % cfg.eval_every == 0:
             if ema is not None: ema.apply_shadow()
-            ev = eval_ode_inference(model, dl_eval, cfg=cfg, max_batches=None)
+            ev = eval_ode_inference(model, dl_eval, cfg=cfg, max_batches=cfg.eval_max_batches)
             if ema is not None: ema.restore()
 
             os.makedirs(os.path.join(cfg.out_dir, "eval_snapshots"), exist_ok=True)
@@ -958,7 +1051,7 @@ def main(cfg: TrainConfig):
         # =====================================================================
         # Professional Visualization Eval (Placeholder implementation trigger)
         # =====================================================================
-        if (ep % cfg.vis_eval_every == 0) or (ep == cfg.epochs):
+        if cfg.vis_eval and ((ep % cfg.vis_eval_every == 0) or (ep == cfg.epochs)):
             if ema is not None: ema.apply_shadow()
             console.print(f"\n[bold magenta]>>> Starting Professional Visualization Eval at Epoch {ep} <<<[/]")
             
@@ -1107,6 +1200,15 @@ if __name__ == "__main__":
     parser.add_argument("--num_workers", type=int, default=None)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--seed", type=int, default=None)
+    # ---- Phase-adaptive experiments ----
+    parser.add_argument("--spatial_encoder", type=str, default=None, choices=["linear", "phase_token", "static", "gate", "attn"])
+    parser.add_argument("--split_file", type=str, default=None)
+    parser.add_argument("--data_root", type=str, default=None)
+    parser.add_argument("--train_frac", type=float, default=None)
+    parser.add_argument("--train_steps", type=int, default=None)
+    parser.add_argument("--eval_max_batches", type=int, default=None)
+    parser.add_argument("--aug_phase_dropout", type=float, default=None)
+    parser.add_argument("--run_name", type=str, default=None, help="output folder (default: --job): runs/<task>[/<exp>]/<run_name>")
 
     # --- For YAML control ---
     parser.add_argument("--use_cfg", action="store_true", help="Automatically load yaml from cfg/training/{task}/{exp}/{job}.yaml or cfg/training/{task}/{job}.yaml")
@@ -1153,10 +1255,12 @@ if __name__ == "__main__":
             if k == "image_size" and isinstance(v, list):
                 v = tuple(v)
             setattr(cfg, k, v)
+    if args.task is not None: cfg.task = args.task
+    run_name = args.run_name or args.job
     if args.exp:
-        out_dir = os.path.join("./runs", cfg.task, args.exp, args.job)
+        out_dir = os.path.join("./runs", cfg.task, args.exp, run_name)
     else:
-        out_dir = os.path.join("./runs", cfg.task, args.job)
+        out_dir = os.path.join("./runs", cfg.task, run_name)
     cfg.out_dir = out_dir
     os.makedirs(cfg.out_dir, exist_ok=True)
 

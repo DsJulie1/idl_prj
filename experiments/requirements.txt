@@ -1,0 +1,23 @@
+# Experiment dependencies (training, offline eval, MuJoCo sim, videos). Use Python 3.10-3.12 (NOT 3.13/3.14).
+# Install torch FIRST with the CUDA build that matches the driver (nvidia-smi, "CUDA Version"), e.g.
+#   driver CUDA >= 12.8:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+#   driver CUDA 12.4-12.7: pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+# then:  pip install -r experiments/requirements.txt
+# (tested locally with Python 3.12, torch 2.11.0+cu128, mujoco 3.16.0)
+# The repo-root requirements.txt is the full HumanEgo stack (Aria, RealSense, SAM2, ...): not needed here.
+numpy
+scipy
+opencv-python-headless
+rich
+matplotlib
+tqdm
+pyyaml
+python-box
+pillow
+huggingface_hub
+imageio
+imageio-ffmpeg
+mujoco==3.16.0
+trimesh
+scikit-learn
+threadpoolctl

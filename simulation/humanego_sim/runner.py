@@ -38,6 +38,8 @@ for _p in (os.path.join(REPO_ROOT, "inference"), REPO_ROOT):
         sys.path.insert(0, _p)
 from interfaces import ObjectState  # noqa: E402  (released inference template)
 from policy import ICTPolicy  # noqa: E402
+from utils.phase import (CausalPhaseEstimator, PhaseRuleConfig, PHASE_NAMES,  # noqa: E402
+                         PHASE_APPROACH, PHASE_RELEASE, PHASE_UNKNOWN)
 
 T_ALIGN_ARIA = np.array([[-1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
 
@@ -62,6 +64,9 @@ class SideCtx:
     forced_lift_anchor_p_base: Optional[np.ndarray] = None
     pred_done_prob: float = 0.0
     done_reason: str = ""
+    phase_est: Optional[CausalPhaseEstimator] = None     # causal manipulation phase (utils/phase.py)
+    phase_hist: list = field(default_factory=list)      # [(t, estimated phase, phase fed to the policy)]
+    cue_w: Optional[dict] = None                         # last S/G/A block weights {token type: [w_ref, w_hand_rel]}
 
 
 @dataclass
@@ -246,6 +251,48 @@ class EpisodeRunner:
             st["latched_obj"], st["T_lock_h2obj"] = None, None    # the hand is empty: nothing rides with it
         return True
 
+    def _phase_step(self, ctx: "SideCtx", t: float, Tv: np.ndarray, gv: float, so) -> int:
+        """Estimate this arm's phase and return the phase fed to the policy (after optional corruption).
+
+        cfg["phase"]:
+          source:  rules (default): the robot EE pose, gripper flag and PERCEIVED bread / plate poses,
+                   in the same frame as the ICT  |  oracle: true EE / bread / plate positions from the simulator
+          corrupt: {mode: none | unknown | random | delay, p: 0.3, delay_s: 0.9}
+                   unknown: always UNKNOWN; random: with prob p a uniformly random wrong phase;
+                   delay: the phase estimated delay_s earlier (a late phase detector)
+          rules:   PhaseRuleConfig overrides (default: the thresholds stored with the checkpoint)
+        """
+        pc = self.cfg.get("phase", {}) or {}
+        if pc.get("source", "rules") == "oracle":
+            env = self.env
+            arm = env.arms[ctx.side]
+            hand = (env.T_cam_in_world @ np.append((arm.get_T_ee_in_cam() @ self.T_align)[:3, 3], 1.0))[:3]
+            bread = env.object_pos(f"bread_{ctx.side}")
+            plate = env.object_pos("plate")
+        else:
+            hand = Tv[:3, 3]
+            b = so.dynamic_obj_poses.get(self.anchor_key)
+            pl = so.dynamic_obj_poses.get("obj2")
+            bread = None if b is None else b[:3, 3]
+            plate = None if pl is None else pl[:3, 3]
+        est = ctx.phase_est.update(t, hand, gv, bread, plate)
+
+        cor = pc.get("corrupt", {}) or {}
+        mode = cor.get("mode", "none")
+        fed = est
+        if mode == "unknown":
+            fed = PHASE_UNKNOWN
+        elif mode == "random" and self._phase_rng.random() < float(cor.get("p", 0.3)):
+            fed = int(self._phase_rng.choice([q for q in range(PHASE_APPROACH, PHASE_RELEASE + 1) if q != est]))
+        elif mode == "delay":
+            t_back = t - float(cor.get("delay_s", 0.9))
+            fed = PHASE_APPROACH
+            for (th, ph, _) in ctx.phase_hist:
+                if th <= t_back + 1e-9:
+                    fed = ph
+        ctx.phase_hist.append((round(float(t), 3), int(est), int(fed)))
+        return int(fed)
+
     def _apply_forced_lift(self, pt_cam, arm, counter, anchor_p_base):
         if counter <= 0:
             return pt_cam
@@ -311,6 +358,9 @@ class EpisodeRunner:
         # ---- policy input image ----
         vis = self.perception.make_side_image(ctx.side, so, clean_bg, arm, is_grasp)
 
+        # ---- manipulation phase (causal rules on what the robot knows; utils/phase.py) ----
+        phase_in = self._phase_step(ctx, t, Tv, gv, so)
+
         # ---- ICT + inference (released ICTPolicy) ----
         hs = pol.single_hand_side
         objs = {k: ObjectState(v.copy()) for k, v in so.dynamic_obj_poses.items()}
@@ -319,7 +369,11 @@ class EpisodeRunner:
         active_K = self.perception.K_flip if ctx.is_flip else self.perception.K
         a_uv = pol.compute_anchor_uv(ObjectState(so.dynamic_obj_poses.get(self.anchor_key, so.T_anchor_in_cam_static)),
                                      active_K, env.W, env.H)
-        traj, done_prob = pol.infer(x_rgb, x_ict, mask, a_uv)
+        if getattr(pol, "uses_phase", False):
+            traj, done_prob = pol.infer(x_rgb, x_ict, mask, a_uv, phase=[phase_in])
+        else:
+            traj, done_prob = pol.infer(x_rgb, x_ict, mask, a_uv)
+        ctx.cue_w = self._cue_summary(pol, x_ict, mask)
         if self.trace is not None:
             p_, o_, g_ = traj[hs]
             self.trace["policy"].append({
@@ -421,6 +475,11 @@ class EpisodeRunner:
                                     "T_anchor_static": np.asarray(so.T_anchor_in_cam_static, float).tolist()}
                                 for s, so in side_objs.items()}
         ctxs = {s: SideCtx(side=s, is_flip=(s == "left"), objs=side_objs[s]) for s in sides}
+        prc = PhaseRuleConfig.from_dict({**(getattr(self.policy, "phase_rules", None) or {}),
+                                         **((self.cfg.get("phase", {}) or {}).get("rules") or {})})
+        for c in ctxs.values():
+            c.phase_est = CausalPhaseEstimator(prc)
+        self._phase_rng = np.random.default_rng(int(seed) + 4242)
         ctxs["right"].is_active = True
         controller = SimController(env.arms, cc)
         geoms = {s: self._perceived_geometry(s, side_objs[s]) for s in sides}
@@ -482,7 +541,11 @@ class EpisodeRunner:
                     all_rt[s], all_g[s] = rt, g
                     entry = {"traj_world": np.round(pW, 4).tolist(), "grasp": np.round(np.asarray(g).ravel(), 3).tolist(),
                              "done": round(dp, 4), "grasping": ctx.hand["is_grasping"],
-                             "latched": ctx.hand["latched_obj"]}
+                             "latched": ctx.hand["latched_obj"],
+                             "phase": ctx.phase_hist[-1][1] if ctx.phase_hist else 0,
+                             "phase_fed": ctx.phase_hist[-1][2] if ctx.phase_hist else 0}
+                    if ctx.cue_w is not None:
+                        entry["cue_w"] = ctx.cue_w
                     if img_dir is not None:
                         fn = f"{n_pol:04d}_{s}.jpg"
                         cv2.imwrite(os.path.join(img_dir, fn), vis, [cv2.IMWRITE_JPEG_QUALITY, 88])
@@ -632,7 +695,39 @@ class EpisodeRunner:
                       "success_strict": bool(dxy < R_plate - 0.02 and 0.004 < Tb[2, 3] < 0.12 and released),
                       "bread_z": round(float(Tb[2, 3]), 4), "grasped": bool(ctx.hand["has_ever_grasped"]),
                       "bread_max_z": round(getattr(self, "_bread_max_z", {}).get(s, 0.0), 4),
-                      "done_reason": ctx.done_reason or "timeout"}
+                      "done_reason": ctx.done_reason or "timeout",
+                      "phase_first_t": self._phase_first_t(ctx)}
+        return out
+
+    @staticmethod
+    def _cue_summary(pol, x_ict, mask) -> Optional[dict]:
+        """Block weights of a static / gate / attn encoder at this re-plan, averaged per token type
+        (descriptive only; for the videos). Attention weights are scaled by n_blocks, so 1 = uniform."""
+        enc = getattr(getattr(pol, "model", None), "cue_encoder", None)
+        w = getattr(enc, "last_weights", None)
+        if w is None:
+            return None
+        w = w[0].float().cpu().numpy()                                   # (N, J)
+        if enc.mode == "attn":
+            w = w * enc.n_blocks
+        types = x_ict[0, :, 0].round().long().cpu().numpy()
+        valid = mask[0].cpu().numpy().astype(bool)
+        names = {1: "hand", 2: "hand", 3: "anchor_obj", 4: "other_obj"}
+        out = {}
+        for ty, nm in names.items():
+            sel = valid & (types == ty)
+            if sel.any():
+                out[nm] = [round(float(v), 4) for v in w[sel].mean(0)]
+        out["blocks"] = list(enc.block_names)
+        out["mode"] = enc.mode
+        return out
+
+    @staticmethod
+    def _phase_first_t(ctx) -> dict:
+        """First time (s) the causal estimator reported each phase for this arm."""
+        out = {}
+        for (t, ph, _) in ctx.phase_hist:
+            out.setdefault(PHASE_NAMES[ph], t)
         return out
 
     def _save(self, log_dir, frames, policy_log, res, scene, side_objs):

@@ -177,7 +177,25 @@ def summarize(results: List[dict]) -> Dict:
             m = classify_failure(v)
             modes[m] = modes.get(m, 0) + 1
             dists.append(v.get("dist_to_plate_center", 1.0))
+    # Phase-level success (mid-term report Sec. 4.2): fraction of arms completing each ordered sub-goal.
+    # Nested by construction (place => transport => lift => grasp); thresholds as in classify_failure.
+    ph = {"grasp": 0, "lift": 0, "transport": 0, "place": 0}
+    n_arms = 0
+    for r in results:
+        if "error" in r:
+            continue
+        for v in r["per_side"].values():
+            n_arms += 1
+            place = bool(v.get("success"))
+            lifted = v.get("bread_max_z", 0.0) > 0.07
+            transport = place or (lifted and v.get("dist_to_plate_center", 1.0) <= 0.16)
+            lift = transport or lifted
+            grasp = lift or bool(v.get("grasped"))
+            for k, ok in (("grasp", grasp), ("lift", lift), ("transport", transport), ("place", place)):
+                ph[k] += int(ok)
+    phase_success = {k: {"k": c, "n": n_arms, "rate": c / max(n_arms, 1)} for k, c in ph.items()}
     return {
+        "phase_success": phase_success,
         "n": n, "n_success": ns, "success_rate": ns / max(n, 1),
         "side_success": {s: round(float(np.mean(v)), 3) for s, v in side_succ.items()},
         "per_side_success_rate": float(np.mean([x for v in side_succ.values() for x in v])) if side_succ else 0.0,
