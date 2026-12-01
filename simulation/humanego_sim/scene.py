@@ -226,6 +226,11 @@ def build_scene(cfg: dict, robot: RobotSpec, cam: CameraSpec, out_name: Optional
     m.specular = 0.15
     m.shininess = 0.3
 
+    table_mat = "maple"
+    look = cfg["scene"].get("table_look", "maple")
+    if look != "maple":                          # held-out table look (props.TABLE_LOOKS); default: nothing added
+        table_mat = _add_table_look(spec, look)
+
     m = spec.add_material()
     m.name = "frame_black"
     m.rgba = [0.06, 0.06, 0.065, 1.0]
@@ -280,16 +285,32 @@ def build_scene(cfg: dict, robot: RobotSpec, cam: CameraSpec, out_name: Optional
                     if sc != 1.0:
                         mc.scale = [sc, sc, sc]
 
-    with open(os.path.join(ASSETS, "objects", "plate", "plate_meta.json")) as f:
-        pm = json.load(f)
-    me = spec.add_mesh()
-    me.name = "plate_vis"
-    me.file = "objects/plate/plate.obj"
+    plate_type = cfg["scene"].get("plate_type", "plate")
+    if plate_type == "plate":
+        with open(os.path.join(ASSETS, "objects", "plate", "plate_meta.json")) as f:
+            pm = json.load(f)
+        me = spec.add_mesh()
+        me.name = "plate_vis"
+        me.file = "objects/plate/plate.obj"
+    else:                                        # held-out plate type (props.PLATE_TYPES)
+        from . import props
+        pm = props.plate_spec(plate_type)
+        if pm["shape"] == "round":
+            Vp, Fp = props.lathe_mesh(pm)
+            me = spec.add_mesh()
+            me.name = "plate_vis"
+            me.uservert = Vp.ravel().tolist()
+            me.userface = Fp.ravel().tolist()
     mm = spec.add_material()
     mm.name = "plate_mat"
     mm.rgba = pm["rgba"]
     mm.specular = 0.25
     mm.shininess = 0.35
+    if pm.get("texture"):
+        mm.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = pm["texture"]
+        mm.texrepeat = [4.0, 4.0]
+        mm.texuniform = True
+        mm.specular, mm.shininess = 0.1, 0.2
 
     wb = spec.worldbody
 
@@ -327,7 +348,7 @@ def build_scene(cfg: dict, robot: RobotSpec, cam: CameraSpec, out_name: Optional
     cx = 0.5 * (tb["x_min"] + tb["x_max"])
     sx = 0.5 * (tb["x_max"] - tb["x_min"])
     sy = float(tb["half_width"])
-    gtop = _add_box(table, "table_top", [sx, sy, th / 2], [cx, 0.0, -th / 2], material="maple")
+    gtop = _add_box(table, "table_top", [sx, sy, th / 2], [cx, 0.0, -th / 2], material=table_mat)
     gtop.friction = [float(phys.get("table_friction", 0.8)), 0.005, 0.0001]
     leg_h = (table_h - th) / 2
     for i, (lx, ly) in enumerate([(tb["x_min"] + 0.06, sy - 0.06), (tb["x_min"] + 0.06, -sy + 0.06),
@@ -432,6 +453,9 @@ def build_scene(cfg: dict, robot: RobotSpec, cam: CameraSpec, out_name: Optional
             sp_cfg = dict(phys.get("soft", {}))
             cells = sp_cfg.get("cells", {})
             sp_cfg["cells"] = cells.get(kind, [4, 2, 2]) if isinstance(cells, dict) else cells
+            # physics.soft.kind.<kind>: per-bread crumb parameters (held-out breads; the training breads use
+            # the shared values above)
+            sp_cfg.update((sp_cfg.pop("kind", None) or {}).get(kind, {}))
             # compiled undeformed with yaw 0; the episode reset places it (env.set_object_pose)
             grid = add_soft_bread(spec, f"bread_{s}", kind, [x, y, ext[2] / 2 + 0.0008], mass,
                                   bread_vis[(kind, scl)], _scaled(f"{kind}_flex", scl), f"{kind}_mat", sp_cfg, contact,
@@ -481,53 +505,61 @@ def build_scene(cfg: dict, robot: RobotSpec, cam: CameraSpec, out_name: Optional
 
     # plate: visual lathe mesh + primitive collision (flat well + tilted rim ring)
     px, py, pyaw = plate_pose
-    pb = wb.add_body()
-    pb.name = "plate"
-    pb.pos = [px, py, 0.0005]
-    pb.quat = yaw_quat(pyaw)
-    fj = pb.add_freejoint()
-    fj.name = "plate_free"
-    g = pb.add_geom()
-    g.name = "plate_vis"
-    g.type = mujoco.mjtGeom.mjGEOM_MESH
-    g.meshname = "plate_vis"
-    g.material = "plate_mat"
-    g.group = G_OBJECT
-    g.contype = 0
-    g.conaffinity = 0
-    g.density = 0
-    Rr, H, rw, tt, fh = pm["R"], pm["H"], pm["r_well"], pm["t"], pm["foot_h"]
-    gw = pb.add_geom()
-    gw.name = "plate_well"
-    gw.type = mujoco.mjtGeom.mjGEOM_CYLINDER
-    gw.size = [rw + 0.004, (fh + tt) / 2, 0]
-    gw.pos = [0, 0, (fh + tt) / 2]
-    gw.group = G_COLLISION
-    gw.rgba = [0, 0, 1, 0]
-    n_seg = 28
-    z0, z1 = fh + tt, H
-    slope = np.arctan2(z1 - z0, Rr - rw)
-    L = np.hypot(Rr - rw, z1 - z0)
-    r_mid = 0.5 * (Rr + rw)
-    half_w = np.pi * r_mid / n_seg + 0.002
-    for i in range(n_seg):
-        a = 2 * np.pi * i / n_seg
-        Rm = R.from_euler("zy", [a, -slope]).as_matrix()
-        gr = pb.add_geom()
-        gr.name = f"plate_rim{i}"
-        gr.type = mujoco.mjtGeom.mjGEOM_BOX
-        gr.size = [L / 2, half_w, 0.0025]
-        gr.pos = [r_mid * np.cos(a), r_mid * np.sin(a), 0.5 * (z0 + z1) - 0.0025]
-        gr.quat = _quat_wxyz(Rm)
-        gr.group = G_COLLISION
-        gr.rgba = [0, 0, 1, 0]
-    plate_vol = np.pi * (rw + 0.004) ** 2 * (fh + tt) + n_seg * (L * 2 * half_w * 0.005)
-    for gg in pb.geoms:
-        if gg.name.startswith("plate_well") or gg.name.startswith("plate_rim"):
-            gg.density = float(phys.get("plate_mass", 0.45)) / plate_vol
-            if "plate_friction" in phys:             # plastic plate (MuJoCo default 1 otherwise)
-                gg.friction = [float(phys["plate_friction"]), 0.005, 0.0001]
-    obj_meta["plate"] = {"kind": "plate", "R": Rr, "H": H}
+    if pm.get("shape") == "board":
+        _add_board(wb, pm, plate_pose, phys)
+        obj_meta["plate"] = {"kind": "plate", "type": plate_type, "shape": "board", "half": list(pm["half"]),
+                             "R": float(np.hypot(*pm["half"])), "H": pm["H"]}
+        pm = None
+    if pm is not None:
+        pb = wb.add_body()
+        pb.name = "plate"
+        pb.pos = [px, py, 0.0005]
+        pb.quat = yaw_quat(pyaw)
+        fj = pb.add_freejoint()
+        fj.name = "plate_free"
+        g = pb.add_geom()
+        g.name = "plate_vis"
+        g.type = mujoco.mjtGeom.mjGEOM_MESH
+        g.meshname = "plate_vis"
+        g.material = "plate_mat"
+        g.group = G_OBJECT
+        g.contype = 0
+        g.conaffinity = 0
+        g.density = 0
+        Rr, H, rw, tt, fh = pm["R"], pm["H"], pm["r_well"], pm["t"], pm["foot_h"]
+        gw = pb.add_geom()
+        gw.name = "plate_well"
+        gw.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+        gw.size = [rw + 0.004, (fh + tt) / 2, 0]
+        gw.pos = [0, 0, (fh + tt) / 2]
+        gw.group = G_COLLISION
+        gw.rgba = [0, 0, 1, 0]
+        n_seg = 28
+        z0, z1 = fh + tt, H
+        slope = np.arctan2(z1 - z0, Rr - rw)
+        L = np.hypot(Rr - rw, z1 - z0)
+        r_mid = 0.5 * (Rr + rw)
+        half_w = np.pi * r_mid / n_seg + 0.002
+        for i in range(n_seg):
+            a = 2 * np.pi * i / n_seg
+            Rm = R.from_euler("zy", [a, -slope]).as_matrix()
+            gr = pb.add_geom()
+            gr.name = f"plate_rim{i}"
+            gr.type = mujoco.mjtGeom.mjGEOM_BOX
+            gr.size = [L / 2, half_w, 0.0025]
+            gr.pos = [r_mid * np.cos(a), r_mid * np.sin(a), 0.5 * (z0 + z1) - 0.0025]
+            gr.quat = _quat_wxyz(Rm)
+            gr.group = G_COLLISION
+            gr.rgba = [0, 0, 1, 0]
+        plate_vol = np.pi * (rw + 0.004) ** 2 * (fh + tt) + n_seg * (L * 2 * half_w * 0.005)
+        for gg in pb.geoms:
+            if gg.name.startswith("plate_well") or gg.name.startswith("plate_rim"):
+                gg.density = float(pm.get("mass", phys.get("plate_mass", 0.45))) / plate_vol   # mass: plate types only
+                if "plate_friction" in phys:             # plastic plate (MuJoCo default 1 otherwise)
+                    gg.friction = [float(phys["plate_friction"]), 0.005, 0.0001]
+        obj_meta["plate"] = {"kind": "plate", "R": Rr, "H": H}
+        if plate_type != "plate":
+            obj_meta["plate"].update({"type": plate_type, "shape": "round"})
 
     # ---------------- write ----------------
     os.makedirs(os.path.join(ASSETS, "scenes"), exist_ok=True)
@@ -557,6 +589,57 @@ def build_scene(cfg: dict, robot: RobotSpec, cam: CameraSpec, out_name: Optional
         "nq": int(model.nq),
     }
     return xml_path, meta
+
+
+def _add_table_look(spec: mujoco.MjSpec, look: str) -> str:
+    """Material (and texture) of a held-out table look (props.TABLE_LOOKS); returns its name."""
+    from . import props
+    if look not in props.TABLE_LOOKS:
+        raise KeyError(f"unknown table_look {look!r}; known: {sorted(props.TABLE_LOOKS)}")
+    lk = props.TABLE_LOOKS[look]
+    name = f"table_{look}"
+    m = spec.add_material()
+    m.name = name
+    m.rgba = list(lk.get("rgba", [1, 1, 1, 1]))
+    m.specular = float(lk.get("specular", 0.15))
+    m.shininess = float(lk.get("shininess", 0.3))
+    tex = lk.get("texture")
+    if lk.get("builtin"):
+        t = spec.add_texture()
+        t.name = tex = f"{name}_tex"
+        t.type = mujoco.mjtTexture.mjTEXTURE_2D
+        t.builtin = {"flat": mujoco.mjtBuiltin.mjBUILTIN_FLAT,
+                     "checker": mujoco.mjtBuiltin.mjBUILTIN_CHECKER}[lk["builtin"]]
+        t.rgb1, t.rgb2 = list(lk["rgb1"]), list(lk["rgb2"])
+        if lk.get("mark"):
+            t.mark = {"random": mujoco.mjtMark.mjMARK_RANDOM, "edge": mujoco.mjtMark.mjMARK_EDGE}[lk["mark"]]
+            t.markrgb = list(lk["markrgb"])
+            t.random = float(lk.get("random", 0.01))
+        t.width = t.height = int(lk.get("size", 512))
+    if tex:
+        m.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = tex
+        m.texrepeat = list(lk.get("texrepeat", [2.0, 2.0]))
+        m.texuniform = True
+    return name
+
+
+def _add_board(wb, pm: dict, pose, phys: dict) -> None:
+    """Wooden serving board (props.PLATE_TYPES['board']): one box, visual (group 2, segmented as the plate)
+    and collision (group 3), body named "plate" with a free joint like the round plate."""
+    px, py, pyaw = pose
+    hx, hy = pm["half"]
+    h = float(pm["H"])
+    pb = wb.add_body()
+    pb.name = "plate"
+    pb.pos = [px, py, 0.0005]
+    pb.quat = yaw_quat(pyaw)
+    fj = pb.add_freejoint()
+    fj.name = "plate_free"
+    g = _add_box(pb, "plate_vis", [hx, hy, h / 2], [0, 0, h / 2], material="plate_mat", group=G_OBJECT, collide=False)
+    g.density = 0
+    gc = _add_box(pb, "plate_board", [hx, hy, h / 2], [0, 0, h / 2], rgba=[0, 0, 1, 0], group=G_COLLISION)
+    gc.density = float(pm.get("mass", 0.5)) / (8 * hx * hy * h / 2)
+    gc.friction = [float(phys.get("table_friction", 0.45)), 0.005, 0.0001]     # wood, as the table top
 
 
 def _breads(cfg: dict, mode: str, sides: List[str]) -> Dict[str, dict]:

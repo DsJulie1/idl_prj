@@ -184,6 +184,10 @@ class FlowMatchingModel(nn.Module):
         cue_attn_mode: str = "content",      # "task_phase" (proposal A) | "content"
         cue_attn_heads: int = 4,
         cue_attn_phase_dropout: float = 0.1,
+        use_ict_history: bool = False,      # IDL G47: strided ICT history tokens
+        hist_len: int = 4,
+        use_grasp_head: bool = False,       # IDL G47: per-step grasp classifier (BCE) next to the flow
+        use_gnow_head: bool = False,        # IDL G47: "should the gripper be closed now" head (BCE, global ctx)
     ):
         super().__init__()
         self.single_hand = single_hand
@@ -224,6 +228,7 @@ class FlowMatchingModel(nn.Module):
         self.state_pos_emb = nn.Parameter(torch.randn(1, max_ict, vision_embed_dim))
 
         self.use_cue_attn = use_cue_attn
+        assert not (use_cue_attn and use_ict_history), "cue attention + history not supported"
         if self.use_cue_attn:
             from training.CueAttention import CueAttention
             self.cue_attn = CueAttention(self.ict_dim, vision_embed_dim, mode=cue_attn_mode,
@@ -289,6 +294,18 @@ class FlowMatchingModel(nn.Module):
                 nn.Linear(128, 1)
             )
 
+        # IDL G47: history tokens share state_proj, plus a learned "how long ago" embedding
+        self.use_ict_history, self.hist_len = use_ict_history, hist_len
+        if use_ict_history:
+            self.hist_time_emb = nn.Parameter(torch.zeros(1, hist_len, 1, vision_embed_dim))
+            nn.init.normal_(self.hist_time_emb, std=0.02)
+        self.use_grasp_head = use_grasp_head
+        if use_grasp_head:
+            self.head_grasp = nn.Linear(vision_embed_dim, self.num_hands)
+        self.use_gnow_head = use_gnow_head
+        if use_gnow_head:
+            self.head_gnow = nn.Sequential(nn.Linear(vision_embed_dim, 128), nn.Mish(), nn.Linear(128, 1))
+
         # Learnable Gaussian Spotlight for Region Attention
         if self.use_region_attn:
             self.spatial_sigma = nn.Parameter(torch.tensor(0.15))
@@ -343,6 +360,8 @@ class FlowMatchingModel(nn.Module):
         t: torch.Tensor,
         x_pcd: Optional[torch.Tensor] = None,
         anchor_uv: Optional[torch.Tensor] = None, 
+        x_ict_hist: Optional[torch.Tensor] = None,     # (B,H,T,D) IDL G47 history
+        ict_mask_hist: Optional[torch.Tensor] = None,  # (B,H,T)
         task_id: Optional[torch.Tensor] = None,   # (B,) long, used only with use_cue_attn
         phase_id: Optional[torch.Tensor] = None,  # (B,) long, used only with cue_attn_mode=task_phase
     ) -> Dict[str, torch.Tensor]:
@@ -371,6 +390,16 @@ class FlowMatchingModel(nn.Module):
 
         ict_tokens = ict_tokens + self.state_pos_emb[:, :T_ict, :]
 
+        if self.use_ict_history:                     # IDL G47: append strided history tokens
+            if x_ict_hist is None:                   # no history yet -> repeat the current frame
+                x_ict_hist = x_ict.unsqueeze(1).expand(-1, self.hist_len, -1, -1)
+                ict_mask_hist = ict_mask.unsqueeze(1).expand(-1, self.hist_len, -1)
+            Hh = x_ict_hist.size(1)
+            h_tok = self.state_proj(x_ict_hist) + self.state_pos_emb[:, None, :T_ict, :] + self.hist_time_emb[:, :Hh]
+            ict_tokens = torch.cat([ict_tokens, h_tok.reshape(B, Hh * T_ict, -1)], dim=1)
+            ict_mask = torch.cat([ict_mask, ict_mask_hist.reshape(B, Hh * T_ict)], dim=1)
+            T_ict = ict_tokens.size(1)
+
         # 3. Context & Masking
         ctx = torch.cat([ict_tokens, vis_tokens], dim=1) 
         ctx = self.ctx_norm(ctx) 
@@ -394,10 +423,12 @@ class FlowMatchingModel(nn.Module):
 
         #[HEAD 1]: Velocity Field (10D / 19D / 20D / 29D)
         out_dict["v_pred"] = self.head_v(q)
+        if self.use_grasp_head:
+            out_dict["grasp_logit"] = self.head_grasp(q)          # (B, K, num_hands)
 
         # --- Pool Context for Co-Training Heads ---
         needs_global_ctx = (
-            (not self.use_done_in_flow) or
+            (not self.use_done_in_flow) or self.use_gnow_head or
             self.use_aux_visual_foresight or
             self.use_aux_temporal_contrastive
         )
@@ -409,6 +440,8 @@ class FlowMatchingModel(nn.Module):
         # [HEAD DONE]: Task Termination — only when Done is NOT in flow matching
         if not self.use_done_in_flow:
             out_dict["done_logit"] = self.head_done(global_ctx)  # (B, 1)
+        if self.use_gnow_head:
+            out_dict["gnow_logit"] = self.head_gnow(global_ctx)  # (B, 1)
 
         # [HEAD 2]: 2D Trace Regression
         if self.use_aux_visual_foresight:
@@ -516,6 +549,18 @@ class FlowMatchingModel(nn.Module):
             loss_tc = (F.mse_loss(s_pred_hand, s_target_hand, reduction="none") * s_mask_hand).sum() / s_mask_hand.sum().clamp(min=1.0)
             total_loss = total_loss + lam_tc * loss_tc
             loss_dict["loss_contrastive"] = loss_tc.detach()
+
+        if "grasp_logit" in preds and "y_g" in targets:          # IDL G47 grasp classifier
+            w_gh = weights.get("w_grasp_head", 1.0) if weights else 1.0
+            l_g = F.binary_cross_entropy_with_logits(preds["grasp_logit"].float(), targets["y_g"].float())
+            loss_dict["loss_grasp_head"] = l_g.detach()
+            total_loss = total_loss + w_gh * l_g
+
+        if "gnow_logit" in preds and "y_gnow" in targets:        # IDL G47 closed-now head
+            w_gn = weights.get("w_gnow", 1.0) if weights else 1.0
+            l_gn = F.binary_cross_entropy_with_logits(preds["gnow_logit"].float(), targets["y_gnow"].float())
+            loss_dict["loss_gnow"] = l_gn.detach()
+            total_loss = total_loss + w_gn * l_gn
 
         loss_dict["loss"] = total_loss
         return loss_dict

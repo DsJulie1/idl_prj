@@ -105,6 +105,12 @@ class ICTPolicy:
         self.use_cue_attn = tcfg.get("use_cue_attn", False)
         self.uses_phase = self.use_cue_attn and tcfg.get("cue_attn_mode", "content") == "task_phase"
         self.phase_onset_s = float(tcfg.get("phase_onset_s", 0.5))
+        # IDL G47: recovery-aware policy (strided ICT history + grasp classifier)
+        self.use_ict_history = tcfg.get("use_ict_history", False)
+        self.hist_len = int(tcfg.get("hist_len", 4))
+        self.hist_dt = float(tcfg.get("hist_stride", 15)) / 30.0     # seconds between history entries
+        self.use_grasp_head = tcfg.get("use_grasp_head", False)
+        self.use_gnow_head = tcfg.get("use_gnow_head", False)
         from training.PhaseLabels import task_index
         self.task_id = task_index(tcfg.get("task", "serve_bread"))
 
@@ -144,6 +150,9 @@ class ICTPolicy:
             use_cue_attn=self.use_cue_attn,
             cue_attn_mode=tcfg.get("cue_attn_mode", "content"),
             cue_attn_heads=tcfg.get("cue_attn_heads", 4),
+            use_ict_history=self.use_ict_history, hist_len=self.hist_len,
+            use_grasp_head=self.use_grasp_head,
+            use_gnow_head=self.use_gnow_head,
         ).to(device)
         self.model.load_state_dict(state_dict, strict=True)
         self.model.eval()
@@ -280,6 +289,8 @@ class ICTPolicy:
         ict_mask: torch.Tensor,
         anchor_uv: Optional[torch.Tensor] = None,   # required iff use_region_attn
         phase_id: Optional[int] = None,              # IDL G47: manipulation phase (None -> unknown)
+        x_ict_hist: Optional[torch.Tensor] = None,   # IDL G47: (1,H,T,D) strided history, oldest last
+        ict_mask_hist: Optional[torch.Tensor] = None,
     ) -> Tuple[Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]], float]:
         """Solve the flow ODE and unpack the future hand trajectory.
 
@@ -287,7 +298,21 @@ class ICTPolicy:
             traj: {side: (pos(K,3), o6d(K,6), grasp(K,))} in the REFERENCE frame.
             done_prob: scalar in [0,1] — policy's "task finished" estimate.
         """
-        x_t = self.noise.clone()
+        N = int(getattr(self, "n_samples", 1))               # IDL G47: sample N chunks, keep one (select_chunk)
+        if getattr(self, "stoch_gen", None) is not None:      # IDL G47 practice: fresh noise per call
+            x_t = torch.randn(self.noise.shape, generator=self.stoch_gen).to(self.device)
+        elif N > 1:
+            if getattr(self, "sel_gen", None) is None:
+                self.sel_gen = torch.Generator().manual_seed(0)
+            x_t = torch.cat([self.noise, torch.randn((N - 1,) + tuple(self.noise.shape[1:]),
+                                                     generator=self.sel_gen).to(self.device)], 0)
+        else:
+            x_t = self.noise.clone()
+        if x_t.shape[0] > 1:
+            rep = lambda z: None if z is None else z.repeat(x_t.shape[0], *([1] * (z.dim() - 1)))
+            x_rgb, x_ict, ict_mask, anchor_uv = rep(x_rgb), rep(x_ict), rep(ict_mask), rep(anchor_uv)
+            if x_ict_hist is not None:
+                x_ict_hist, ict_mask_hist = rep(x_ict_hist), rep(ict_mask_hist)
         dt = 1.0 / self.num_inference_steps
         out = None
         cond = {}
@@ -295,16 +320,33 @@ class ICTPolicy:
             cond["task_id"] = torch.tensor([self.task_id], device=self.device)
             if phase_id is not None and self.uses_phase:
                 cond["phase_id"] = torch.tensor([int(phase_id)], device=self.device)
+        if self.use_ict_history and x_ict_hist is not None:
+            cond["x_ict_hist"], cond["ict_mask_hist"] = x_ict_hist, ict_mask_hist
         for i in range(self.num_inference_steps):                  # forward Euler ODE integration
             t = torch.full((1, 1), i * dt, device=self.device)
             out = self.model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask,
                              x_t=x_t, t=t, anchor_uv=anchor_uv, **cond)
             x_t = x_t + out["v_pred"] * dt
+            g = getattr(self, "guide", None)
+            if g is not None and (i + 1) * dt >= g.get("t_start", 0.5):
+                x_t = self._guide_step(x_t, out["v_pred"], (i + 1) * dt, g)
 
         # IDL G47 diagnostics: encoder attention (does not depend on x_t / t), (3 types, K)
         self.last_attn = out["cue_attn"][0].float().cpu().numpy() if "cue_attn" in out else None
 
-        a = x_t[0].cpu().numpy()  # (K, action_dim)
+        sel = self.select_chunk(x_t) if x_t.shape[0] > 1 else 0
+        a = x_t[sel].float().cpu().numpy()  # (K, action_dim)
+        out = {k: (v[sel:sel + 1] if torch.is_tensor(v) and v.dim() > 0 and v.shape[0] == x_t.shape[0] else v)
+               for k, v in out.items()}
+        if "grasp_logit" in out:
+            # IDL G47: grasp from the classifier. Its probability replaces the flow's grasp value
+            # (trained on {0,1} targets too), so sig() below and the tuned controller threshold
+            # see the same scale as for the released policy.
+            p = torch.sigmoid(out["grasp_logit"][0].float()).cpu().numpy()   # (K, nh)
+            if self.single_hand:
+                a[:, 9:10] = p
+            else:
+                a[:, 18:20] = p
 
         # done: either the last flow dim, or a dedicated BCE head
         if self.use_done_in_flow:
@@ -312,6 +354,10 @@ class ICTPolicy:
             a = a[:, :-1]
         else:
             done_prob = float(1.0 / (1.0 + np.exp(-out["done_logit"][0, 0].cpu().item())))
+
+        self.last_raw = a.copy()        # IDL G47 practice: the sampled chunk in training-target space
+        # IDL G47: the closed-now head (state-conditioned gripper decision), None when the model has none
+        self.last_gnow = float(torch.sigmoid(out["gnow_logit"][0, 0].float()).cpu()) if "gnow_logit" in out else None
 
         def sig(z):
             return 1.0 / (1.0 + np.exp(-z))
@@ -327,6 +373,105 @@ class ICTPolicy:
             traj["left"] = (a[:, 0:3], a[:, 6:12], sig(a[:, 18:19]))
             traj["right"] = (a[:, 3:6], a[:, 12:18], sig(a[:, 19:20]))
         return traj, done_prob
+
+    def _guide_step(self, x_t: torch.Tensor, v: torch.Tensor, t: float, g: dict) -> torch.Tensor:
+        """IDL G47 free-space placement guidance (projection style, training-free).
+        x1_hat = x_t + (1 - t) v is the current estimate of the clean chunk. Its placement part (chunk steps
+        from k0 on, ramped in) is projected, in the world xy plane, out of discs around objects already on the
+        receptacle (radius rad) and back into the receptacle disc (radius R_in); the clean-chunk correction
+        Delta moves x_t by t * Delta (x_t = (1 - t) x0 + t x1). z, rotation, grasp and done are untouched."""
+        if g.get("kind") == "grasp":
+            return self._grasp_guide_step(x_t, v, t, g)
+        K = x_t.shape[1]
+        x1 = x_t + (1.0 - t) * v
+        mean = torch.as_tensor(self.pos_mean, device=x_t.device, dtype=x_t.dtype)
+        std = torch.as_tensor(self.pos_std, device=x_t.device, dtype=x_t.dtype)
+        M = torch.as_tensor(g["M"], device=x_t.device, dtype=x_t.dtype)           # (3,4) policy cam -> world
+        p = x1[..., 0:3] * std + mean                                               # (B,K,3) metres, policy frame
+        w = p @ M[:, :3].T + M[:, 3]                                                # world
+        xy = w[..., :2]
+        q = xy.clone()
+        for o in g.get("obstacles", []):
+            o = torch.as_tensor(o, device=x_t.device, dtype=x_t.dtype)
+            d = q - o
+            n = d.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+            q = torch.where(n < g["rad"], o + d / n * g["rad"], q)
+        if g.get("center") is not None:
+            c = torch.as_tensor(g["center"], device=x_t.device, dtype=x_t.dtype)
+            d = q - c
+            n = d.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+            q = torch.where(n > g["R_in"], c + d / n * g["R_in"], q)
+        k0 = int(g.get("k0", K // 2))
+        ramp = torch.clamp((torch.arange(K, device=x_t.device, dtype=x_t.dtype) - k0 + 1) / max(1, K - k0) * 2, 0, 1)
+        dxy_w = (q - xy) * ramp[None, :, None]                                      # world xy correction
+        dw = torch.cat([dxy_w, torch.zeros_like(dxy_w[..., :1])], -1)
+        dp = dw @ torch.linalg.inv(M[:, :3]).T                                      # back to policy frame
+        x_t = x_t.clone()
+        x_t[..., 0:3] = x_t[..., 0:3] + t * g.get("lam", 1.0) * dp / std
+        self.guide_log = getattr(self, "guide_log", []) + [float(dxy_w.norm(dim=-1).max())]
+        return x_t
+
+    def _grasp_guide_step(self, x_t: torch.Tensor, v: torch.Tensor, t: float, g: dict) -> torch.Tensor:
+        """IDL G47 object-relative grasp guidance (training-free test of the grasp-target hypothesis).
+        In the clean-chunk estimate x1_hat, find the step k_g where the policy's own grasp turns on; move the
+        hand position at k_g onto the object-relative grasp target g["target"] (world; set by the runner from
+        the perceived object pose + an offset measured on the human demos). Steps before k_g are ramped in over
+        g["ramp"] steps, steps after k_g get the full shift (the lift keeps its shape). Rotation, grasp, done
+        untouched; the gripper timing stays the policy's."""
+        K = x_t.shape[1]
+        x1 = x_t + (1.0 - t) * v
+        mean = torch.as_tensor(self.pos_mean, device=x_t.device, dtype=x_t.dtype)
+        std = torch.as_tensor(self.pos_std, device=x_t.device, dtype=x_t.dtype)
+        M = torch.as_tensor(g["M"], device=x_t.device, dtype=x_t.dtype)
+        gi = 9 if self.single_hand else 19
+        on = x1[..., gi] > float(g.get("logit_th", 0.405))                      # sig(a) > 0.6
+        x_t = x_t.clone()
+        log = []
+        for b in range(x_t.shape[0]):
+            idx = torch.nonzero(on[b]).flatten()
+            if len(idx) == 0 or int(idx[0]) == 0:                                  # no grasp in chunk / already closed
+                continue
+            kg = int(idx[0])
+            p = x1[b, kg, 0:3] * std + mean
+            w = M[:, :3] @ p + M[:, 3]
+            tgt = torch.as_tensor(g["target"], device=x_t.device, dtype=x_t.dtype)
+            dw = (tgt - w) * torch.as_tensor(g.get("axes", [1.0, 1.0, 1.0]), device=x_t.device, dtype=x_t.dtype)
+            n = dw.norm()
+            if n > float(g.get("max_shift", 0.06)):
+                dw = dw / n * float(g.get("max_shift", 0.06))
+            r = max(1, int(g.get("ramp", 10)))
+            ks = torch.arange(K, device=x_t.device, dtype=x_t.dtype)
+            wgt = torch.clamp((ks - (kg - r)) / r, 0, 1)
+            dp = torch.linalg.solve(M[:, :3], dw)                                   # world -> policy frame
+            x_t[b, :, 0:3] = x_t[b, :, 0:3] + t * float(g.get("lam", 1.0)) * wgt[:, None] * dp / std
+            log.append(float(n))
+        self.guide_log = getattr(self, "guide_log", []) + [max(log) if log else 0.0]
+        return x_t
+
+    def select_chunk(self, xs: torch.Tensor) -> int:
+        """IDL G47 inference-time selection among N sampled chunks (normalized target space, positions = dims 0:3).
+        mode "medoid": the sample closest to all others (mode-seeking; no outlier chunks).
+        mode "coherent": medoid term + path distance to this side's previous chunk
+        (bidirectional-decoding-style temporal coherence)."""
+        P = xs[..., 0:3].float()                                       # (N, K, 3)
+        N, K = P.shape[:2]
+        D = torch.cdist(P.reshape(N, -1), P.reshape(N, -1)) / (K ** 0.5)
+        score = D.mean(1)
+        side, t = getattr(self, "cur_side", None), getattr(self, "cur_t", None)
+        prev = getattr(self, "_prev_chunk", {}).get(side) if side is not None else None
+        if getattr(self, "sel_mode", "coherent") == "coherent" and prev is not None:
+            # the controller follows chunks as paths (ensembled per call), so compare paths, not time steps:
+            # each point of the new chunk's first half -> its nearest point on the previous chunk
+            h = P[:, : K // 2]                                          # (N, K/2, 3)
+            d = torch.cdist(h, prev[1][None].expand(N, -1, -1)).min(-1).values.mean(1)
+            score = score + d
+        i = int(torch.argmin(score))
+        self.sel_log = getattr(self, "sel_log", []) + [i]
+        if side is not None:
+            if not hasattr(self, "_prev_chunk"):
+                self._prev_chunk = {}
+            self._prev_chunk[side] = (t, P[i].clone())
+        return i
 
     # ================================================================
     # Decode one predicted step -> EE command in the camera frame

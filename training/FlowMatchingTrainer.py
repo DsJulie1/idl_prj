@@ -220,6 +220,31 @@ class TrainConfig:
     cue_attn_mode: str = "content"        # "task_phase" (proposal A) | "content"
     cue_attn_heads: int = 4
     cue_attn_phase_dropout: float = 0.1
+    # --- IDL G47: recovery-aware policy (strided ICT history + grasp classifier) ---
+    use_ict_history: bool = False
+    hist_len: int = 4
+    hist_stride: int = 15
+    hist_dropout: float = 0.3
+    use_grasp_head: bool = False
+    w_grasp_head: float = 1.0
+    # --- IDL G47: when to close, from the state the robot is actually in ---
+    g47_relabel_contact: bool = False     # (b) grasp onset moved to the hand's lowest point after the 10.5 cm label
+    g47_contact_window_s: float = 0.6
+    g47_lag_aug: float = 0.0              # (a) P(current hand pose taken from t - d, d in [1, g47_lag_max])
+    g47_lag_max: int = 15
+    g47_flag_lag: float = 0.0             # (a) P(current grasp flag taken from d frames before the shown hand)
+    g47_flag_lag_max: int = 15
+    g47_geo_label: bool = False           # (a) gnow target / shown flag: hand's arrival at bread / plate (geometric)
+    g47_flag_noise: float = 0.0           # (a) P(shown flag + drawn gripper = coin flip)
+    g47_latch_anchor: bool = False        # (B) latch the anchor (bread) to the closed hand in the ICT tokens
+    use_gnow_head: bool = False           # (a) "closed now?" head on the shown hand's own frame
+    g47_scale_aug: float = 0.0            # (c) P(grasped object scaled about its bottom, hand + object shifted)
+    g47_scale_lo: float = 0.7            # horizontal scale range
+    g47_scale_hi: float = 1.3
+    g47_scale_z_lo: float = 0.5          # vertical scale range (drives the centre-height shift)
+    g47_scale_z_hi: float = 1.2
+    g47_obj_height: float = 0.05
+    w_gnow: float = 1.0
     enable_aug_interpolation: bool = False  # True = sub-step interpolation augmentation (legacy)
 
     # --- State Noise ---
@@ -381,6 +406,14 @@ class EMAModel:
 # =========================================================
 # ---- Train Epoch --------
 # =========================================================
+def _hist_kw(batch, device) -> dict:
+    """IDL G47: optional history tensors for the model call."""
+    if "x_ict_hist" not in batch:
+        return {}
+    return {"x_ict_hist": batch["x_ict_hist"].to(device, non_blocking=True),
+            "ict_mask_hist": batch["ict_mask_hist"].to(device, non_blocking=True)}
+
+
 def train_one_epoch(
     model: FlowMatchingModel,
     loader: DataLoader,
@@ -480,6 +513,11 @@ def train_one_epoch(
         loss_targets = {"v_target": v_target}
         # Done target: use last step of horizon as trajectory-level label
         loss_targets["y_done"] = y_done[:, -1, :]  # (B, 1)
+        nh = 1 if cfg.single_hand else 2
+        loss_targets["y_g"] = y_action[:, :, 9 * nh: 10 * nh]   # IDL G47 grasp-head target (B,K,nh), binarized
+        if "y_gnow" in batch:                                     # IDL G47 closed-now head target (B,1)
+            loss_targets["y_gnow"] = batch["y_gnow"].to(cfg.device, non_blocking=True).float()
+        hkw = _hist_kw(batch, cfg.device)
         if cfg.use_aux_visual_foresight:
             loss_targets["y_2d_trace"] = batch["y_2d_trace"].to(cfg.device, non_blocking=True)
         if cfg.use_aux_temporal_contrastive:
@@ -490,9 +528,10 @@ def train_one_epoch(
             preds = model(
                 x_rgb=x_rgb, x_ict=st_in, ict_mask=ict_mask, 
                 x_t=x_t, t=t, x_pcd=x_pcd, anchor_uv=anchor_uv,
-                task_id=task_id, phase_id=phase_id,
+                task_id=task_id, phase_id=phase_id, **hkw,
             )
-            loss_weights = {"w_pos": cfg.w_pos, "w_rot": cfg.w_rot, "w_g": cfg.w_g, "w_done": cfg.w_done, "w_flow": cfg.w_flow}
+            loss_weights = {"w_pos": cfg.w_pos, "w_rot": cfg.w_rot, "w_g": cfg.w_g, "w_done": cfg.w_done, "w_flow": cfg.w_flow,
+                            "w_grasp_head": cfg.w_grasp_head, "w_gnow": cfg.w_gnow}
             loss_lambdas = {"lambda_foresight": cfg.w_foresight, "lambda_contrastive": cfg.w_contrastive}
             loss_dict = model.compute_loss(preds, loss_targets, weights=loss_weights, loss_lambdas=loss_lambdas)
             return loss_dict["loss"], loss_dict
@@ -614,7 +653,7 @@ def eval_ode_inference(
         for i in range(cfg.num_inference_steps):
             t_tensor = torch.full((B, 1), i * dt, device=cfg.device)
             out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask, x_t=x_t, t=t_tensor, x_pcd=x_pcd, anchor_uv=anchor_uv,
-                        task_id=task_id, phase_id=phase_id)
+                        task_id=task_id, phase_id=phase_id, **_hist_kw(batch, cfg.device))
             x_t = x_t + out["v_pred"] * dt
 
         if cfg.single_hand:
@@ -622,7 +661,7 @@ def eval_ode_inference(
         else:
             p_pos, p_o6d, p_glogit = x_t[:, :, 0:6], x_t[:, :, 6:18], x_t[:, :, 18:20]
 
-        p_gprob = torch.sigmoid(p_glogit)
+        p_gprob = torch.sigmoid(out["grasp_logit"].float()) if "grasp_logit" in out else torch.sigmoid(p_glogit)
         n_frames += int(B)
 
         zero_ratio.append(is_zero_state(x_ict, ict_mask).float().mean().detach().cpu().item())
@@ -658,7 +697,8 @@ def eval_ode_inference(
             # Independent BCE head (trajectory-level, not per-step)
             done_out = model(x_rgb=x_rgb, x_ict=x_ict, ict_mask=ict_mask,
                              x_t=x_t, t=torch.ones(B, 1, device=cfg.device),
-                             x_pcd=x_pcd, anchor_uv=anchor_uv, task_id=task_id, phase_id=phase_id)
+                             x_pcd=x_pcd, anchor_uv=anchor_uv, task_id=task_id, phase_id=phase_id,
+                             **_hist_kw(batch, cfg.device))
             p_done_prob = torch.sigmoid(done_out["done_logit"])  # (B, 1)
             y_done_label = y_done[:, -1, :]  # (B, 1) — last step as GT
             done_correct += int(((p_done_prob > 0.5).float() == (y_done_label > 0.5).float()).sum().cpu())
@@ -834,6 +874,15 @@ def main(cfg: TrainConfig):
         use_legacy_rng=cfg.use_legacy_rng,
         seed=cfg.seed, stats=stats,
         task_name=cfg.task, phase_onset_s=cfg.phase_onset_s,
+        use_ict_history=cfg.use_ict_history, hist_len=cfg.hist_len,
+        hist_stride=cfg.hist_stride, hist_dropout=cfg.hist_dropout,
+        g47_relabel_contact=cfg.g47_relabel_contact, g47_contact_window_s=cfg.g47_contact_window_s,
+        g47_lag_aug=cfg.g47_lag_aug, g47_lag_max=cfg.g47_lag_max,
+        g47_flag_lag=cfg.g47_flag_lag, g47_flag_lag_max=cfg.g47_flag_lag_max,
+        g47_geo_label=cfg.g47_geo_label, g47_flag_noise=cfg.g47_flag_noise, g47_latch_anchor=cfg.g47_latch_anchor,
+        g47_scale_aug=cfg.g47_scale_aug, g47_scale_range=(cfg.g47_scale_lo, cfg.g47_scale_hi),
+        g47_scale_z_range=(cfg.g47_scale_z_lo, cfg.g47_scale_z_hi),
+        g47_obj_height=cfg.g47_obj_height,
     )
 
     ds_eval = FlowMatchingDataloader(
@@ -854,6 +903,15 @@ def main(cfg: TrainConfig):
         use_legacy_rng=cfg.use_legacy_rng,
         seed=cfg.seed, stats=stats,
         task_name=cfg.task, phase_onset_s=cfg.phase_onset_s,
+        use_ict_history=cfg.use_ict_history, hist_len=cfg.hist_len,
+        hist_stride=cfg.hist_stride, hist_dropout=cfg.hist_dropout,
+        g47_relabel_contact=cfg.g47_relabel_contact, g47_contact_window_s=cfg.g47_contact_window_s,
+        g47_lag_aug=cfg.g47_lag_aug, g47_lag_max=cfg.g47_lag_max,
+        g47_flag_lag=cfg.g47_flag_lag, g47_flag_lag_max=cfg.g47_flag_lag_max,
+        g47_geo_label=cfg.g47_geo_label, g47_flag_noise=cfg.g47_flag_noise, g47_latch_anchor=cfg.g47_latch_anchor,
+        g47_scale_aug=cfg.g47_scale_aug, g47_scale_range=(cfg.g47_scale_lo, cfg.g47_scale_hi),
+        g47_scale_z_range=(cfg.g47_scale_z_lo, cfg.g47_scale_z_hi),
+        g47_obj_height=cfg.g47_obj_height,
     )
 
     console.print(Panel(f"train samples={len(ds_train)}  eval samples={len(ds_eval)}", title="DATASET", expand=False))
@@ -886,6 +944,9 @@ def main(cfg: TrainConfig):
         cue_attn_mode=cfg.cue_attn_mode,
         cue_attn_heads=cfg.cue_attn_heads,
         cue_attn_phase_dropout=cfg.cue_attn_phase_dropout,
+        use_ict_history=cfg.use_ict_history, hist_len=cfg.hist_len,
+        use_grasp_head=cfg.use_grasp_head,
+        use_gnow_head=cfg.use_gnow_head,
     ).to(cfg.device)
 
     opt = AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)

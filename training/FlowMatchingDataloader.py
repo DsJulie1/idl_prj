@@ -124,6 +124,33 @@ class MPSSessions:
     mps_path: str
 
 
+
+def latch_objects_over_session(paths, grasp, T_hand, objs, dist_gate: float = 0.20) -> Dict[str, Dict[str, list]]:
+    """IDL G47 (B) kinematic latching over one session, as the released inference (inference/run_inference.py
+    latch_objects) and the simulator do: when the hand closes (after having been open), the nearest object INCLUDING
+    the anchor is locked to the hand if within dist_gate; while closed its pose = T_hand @ T_lock; after the release it
+    stays where it was put. Returns {json path: {obj key: T_obj_to_world (list)}} for the frames whose pose changed.
+    preprocess/DatasetGen.py skips the anchor here, so in the released serve_bread JSONs the bread never moves."""
+    out, dyn, lock, closed_prev, released = {}, None, None, False, False
+    for jp, g, Th, O in zip(paths, grasp, T_hand, objs):
+        if dyn is None:
+            dyn = {k: T.copy() for k, T in O.items()}
+        closed = float(g) > 0.5
+        if not closed:
+            released = True
+        if closed and not closed_prev and released and Th is not None and dyn:
+            k, dmin = min(((k, float(np.linalg.norm(Th[:3, 3] - T[:3, 3]))) for k, T in dyn.items()), key=lambda x: x[1])
+            lock = (k, np.linalg.inv(Th) @ dyn[k]) if dmin < dist_gate else None
+        elif not closed and closed_prev:
+            lock = None
+        if closed and lock is not None and Th is not None:
+            dyn[lock[0]] = Th @ lock[1]
+        closed_prev = closed
+        moved = {k: T.tolist() for k, T in dyn.items() if k in O and not np.allclose(T, O[k], atol=1e-6)}
+        if moved:
+            out[jp] = moved
+    return out
+
 class FlowMatchingDataloader(Dataset):
     """
     The Ultimate ICT Dataloader for Paradigm Ablations.
@@ -171,8 +198,46 @@ class FlowMatchingDataloader(Dataset):
         # --- IDL G47: task / manipulation-phase conditioning labels ---
         task_name: str = "serve_bread",
         phase_onset_s: float = 0.5,
+
+        # --- IDL G47: strided ICT history (recovery-aware policy) ---
+        use_ict_history: bool = False,
+        hist_len: int = 4,
+        hist_stride: int = 15,          # frames (30 fps) between history entries
+        hist_dropout: float = 0.3,      # P(replace the whole history by the current frame), training only
+        g47_relabel_contact: bool = False,   # IDL G47 (b): grasp onset at contact (hand's lowest point)
+        g47_contact_window_s: float = 0.6,
+        g47_lag_aug: float = 0.0,            # IDL G47 (a): P(shown hand pose from t - d)
+        g47_lag_max: int = 15,
+        g47_flag_lag: float = 0.0,           # IDL G47 (a): P(shown grasp flag from d frames before the shown hand)
+        g47_geo_label: bool = False,         # IDL G47 (a): gnow target / shown flag from the hand's arrival (geometric)
+        g47_flag_noise: float = 0.0,         # IDL G47 (a): P(shown flag + drawn gripper replaced by a coin flip)
+        g47_flag_lag_max: int = 15,
+        g47_scale_aug: float = 0.0,          # IDL G47 (c): P(grasped object scaled about its bottom, hand follows)
+        g47_scale_range: Tuple[float, float] = (0.7, 1.3),    # horizontal (length / width) scale
+        g47_scale_z_range: Tuple[float, float] = (0.5, 1.2),  # vertical (height) scale, drawn independently
+        g47_obj_height: float = 0.05,        # croissant height (m) used for the centre shift
+        g47_latch_anchor: bool = False,      # IDL G47 (B): the released JSONs never latch the anchor (obj1 = the bread),
+                                             # so its token stays on the table while it is carried; latch it as the
+                                             # released inference / simulator do (nearest object incl. anchor, 0.20 m)
     ):
         super().__init__()
+        self.use_ict_history, self.hist_len = use_ict_history, hist_len
+        self.hist_stride, self.hist_dropout = hist_stride, hist_dropout
+        self.g47_relabel_contact, self.g47_contact_window_s = g47_relabel_contact, g47_contact_window_s
+        self.g47_lag_aug, self.g47_lag_max = g47_lag_aug, g47_lag_max
+        self.g47_flag_lag, self.g47_flag_lag_max = g47_flag_lag, g47_flag_lag_max
+        self.g47_geo_label, self.g47_flag_noise = g47_geo_label, g47_flag_noise
+        self.g47_scale_aug, self.g47_scale_range, self.g47_obj_height = g47_scale_aug, tuple(g47_scale_range), g47_obj_height
+        self.g47_scale_z_range = tuple(g47_scale_z_range)
+        self._g47_dz = 0.0                                  # (c) world-z shift applied to hand + anchor object reads
+        self._g47_pos: Dict[str, Tuple[int, int]] = {}     # json path -> (session id, index in session list)
+        self._g47_sess: List[List[str]] = []               # session id -> frame json paths (with a hand)
+        self._g47_mps: List[str] = []
+        self._g47_label: Dict[str, float] = {}             # json path -> grasp label in use (relabelled or not)
+        self.g47_latch_anchor = g47_latch_anchor
+        self._g47_objpose: Dict[str, Dict[str, list]] = {}  # (B) json path -> {obj key: T_obj_to_world} while moved
+        self._g47_orig: Dict[str, float] = {}              # json path -> label the image was drawn with
+        self._g47_overlay = {}
         assert pred_horizon >= 1, "pred_horizon must be >= 1"
 
         self.sessions = sessions
@@ -245,7 +310,9 @@ class FlowMatchingDataloader(Dataset):
                 continue
 
             frame_names = sorted([d for d in os.listdir(all_data_dir) if d.isdigit()])
-            sess_paths, sess_g, sess_t = [], [], []
+            sess_paths, sess_g, sess_t, sess_z = [], [], [], []
+            sess_h, sess_b, sess_p = [], [], []                 # IDL G47 geometric label: hand / bread / plate xyz
+            sess_T, sess_O = [], []                             # IDL G47 (B): hand pose / object poses per frame
             for fn in frame_names:
                 jpath = os.path.join(all_data_dir, fn, JSON_NAME)
                 if not os.path.exists(jpath):
@@ -258,12 +325,76 @@ class FlowMatchingDataloader(Dataset):
                 self.samples.append(jpath)
                 sess_paths.append(jpath)
                 sess_g.append(self._grasp_of(d0))
+                _h = (d0.get("entities", {}).get(self.hand_entity_key) or {}).get(self.single_hand_side)
+                sess_z.append(float(np.asarray(_h["T_hand_to_world"])[2, 3]) if isinstance(_h, dict) else np.nan)
+                if self.g47_geo_label:
+                    _o = d0.get("entities", {}).get("objects") or {}
+                    _xyz = lambda e, k: (np.asarray(e[k], float)[:3, 3] if isinstance(e, dict) and k in e
+                                         else np.full(3, np.nan))
+                    sess_h.append(_xyz(_h, "T_hand_to_world"))
+                    sess_b.append(_xyz(_o.get("obj1"), "T_obj_to_world"))
+                    sess_p.append(_xyz(_o.get("obj2"), "T_obj_to_world"))
+                if self.g47_latch_anchor:
+                    sess_T.append(np.asarray(_h["T_hand_to_world"], float) if isinstance(_h, dict) and "T_hand_to_world" in _h else None)
+                    sess_O.append({k: np.asarray(v["T_obj_to_world"], float) for k, v in
+                                   (d0.get("entities", {}).get("objects") or {}).items()
+                                   if isinstance(v, dict) and "T_obj_to_world" in v})
                 md = d0.get("metadata", {})
                 sess_t.append(float(md.get("idx", int(fn))) / float(md.get("fps", 30) or 30))
 
             from training.PhaseLabels import phases_from_grasp
             for jp, ph in zip(sess_paths, phases_from_grasp(sess_g, sess_t, self.phase_onset_s)):
                 self.sample_phase[jp] = ph
+
+            # IDL G47: session bookkeeping for lag augmentation / relabelling
+            sid = len(self._g47_sess)
+            self._g47_sess.append(sess_paths); self._g47_mps.append(spec.mps_path)
+            new_g = sess_g
+            if self.g47_relabel_contact and len(sess_g):
+                from training.G47Aug import contact_onsets
+                new_g = list(contact_onsets(np.asarray(sess_g), np.asarray(sess_z), 30.0, self.g47_contact_window_s))
+            if self.g47_geo_label and len(sess_g):
+                from training.G47Aug import geometric_grasp_label
+                new_g = list(geometric_grasp_label(sess_g, sess_h, sess_b, sess_p, 30.0))
+            if self.g47_latch_anchor and len(sess_paths):
+                self._g47_objpose.update(latch_objects_over_session(sess_paths, sess_g, sess_T, sess_O))
+            for i, jp in enumerate(sess_paths):
+                self._g47_pos[jp] = (sid, i)
+                self._g47_orig[jp] = 1.0 if sess_g[i] > 0.5 else 0.0
+                self._g47_label[jp] = 1.0 if new_g[i] > 0.5 else 0.0
+
+    def _read(self, path: str):
+        """read_json + IDL G47 relabelled grasp (b) for this frame's hand."""
+        d = read_json(path)
+        if d and path in self._g47_objpose:                 # (B) latched object poses (before the (c) shift)
+            objs = d.get("entities", {}).get("objects") or {}
+            for k, T in self._g47_objpose[path].items():
+                if isinstance(objs.get(k), dict):
+                    objs[k]["T_obj_to_world"] = T; objs[k]["is_dynamic"] = True
+        if d and self.g47_relabel_contact and path in self._g47_label:
+            h = (d.get("entities", {}).get(self.hand_entity_key) or {}).get(self.single_hand_side)
+            if isinstance(h, dict):
+                h["grasp"] = self._g47_label[path]
+        if d and self._g47_dz != 0.0:
+            self._g47_shift(d)
+        return d
+
+    def _g47_shift(self, d: dict) -> None:
+        """(c) Shift this frame's hand and anchor (grasped) object down/up by _g47_dz in world z (in place)."""
+        ents = d.get("entities", {})
+        h = (ents.get(self.hand_entity_key) or {}).get(self.single_hand_side)
+        if isinstance(h, dict) and "T_hand_to_world" in h:
+            T = np.array(h["T_hand_to_world"], dtype=np.float64); T[2, 3] += self._g47_dz; h["T_hand_to_world"] = T.tolist()
+        ak = d.get("metadata", {}).get("anchor_key", "obj1")
+        o = (ents.get("objects") or {}).get(ak)
+        if isinstance(o, dict) and "T_obj_to_world" in o:
+            T = np.array(o["T_obj_to_world"], dtype=np.float64); T[2, 3] += self._g47_dz; o["T_obj_to_world"] = T.tolist()
+
+    def _g47_rel(self, jpath: str, k: int) -> str:
+        """Session frame k positions away from jpath (clipped to the session)."""
+        sid, i = self._g47_pos[jpath]
+        L = self._g47_sess[sid]
+        return L[min(max(i + k, 0), len(L) - 1)]
 
     def _grasp_of(self, d: dict) -> float:
         hands = d.get("entities", {}).get(self.hand_entity_key, {}) or {}
@@ -506,7 +637,7 @@ class FlowMatchingDataloader(Dataset):
 
         for k in range(1, K + 1):
             fut_idx = k * stride 
-            dk = read_json(self._get_future_json_path(json_path0, fut_idx))
+            dk = self._read(self._get_future_json_path(json_path0, fut_idx))
             
             # Forward Fill if JSON is missing
             if not dk:
@@ -630,7 +761,47 @@ class FlowMatchingDataloader(Dataset):
     # ---------------------
     # Images Loader
     # ---------------------
-    def _load_image_tensor(self, d0: dict, idx: int) -> torch.Tensor:
+    def _g47_edit_image(self, bgr: np.ndarray, json_path0: str, jp_hand: str, flag: float,
+                        dz: float = 0.0, sc=None) -> np.ndarray:
+        """Erase the drawn gripper + object dots of this frame and redraw them with the shown hand (pose of jp_hand
+        shifted by dz in world z, grasp state flag); with sc != 1 the anchor object's pixels and contour are scaled
+        about its bottom point. Works at the image's native resolution (640x480)."""
+        from training.G47Aug import OverlayRenderer, SessionOverlay, scale_object_pixels, scale_points, contour_pivot
+        sid, _ = self._g47_pos[json_path0]
+        so = self._g47_overlay.get(sid)
+        if so is None:
+            so = self._g47_overlay[sid] = SessionOverlay(self._g47_mps[sid])
+        if not hasattr(self, "_g47_R"):
+            self._g47_R = OverlayRenderer()
+        R = self._g47_R
+        fn = os.path.basename(os.path.dirname(json_path0))
+        fh = os.path.basename(os.path.dirname(jp_hand))
+        cam, h0, hh = so.cam(fn), so.hand(fn), so.hand(fh)
+        if cam is None or h0 is None or hh is None:
+            return bgr
+        K, w2c = cam
+        sx, sy = bgr.shape[1] / 640.0, bgr.shape[0] / 480.0
+        pal = R.c["obj_colors"]
+        tracks = so.obj_tracks(fn)
+        objs, objs_new = [], []
+        pivot = None
+        for i, (k, v) in enumerate(tracks.items()):
+            objs += R.obj_points(v, pal[i % len(pal)])
+            if sc is not None and k == "obj1":
+                pivot = contour_pivot(v)
+                v = scale_points(v, pivot, sc) if pivot is not None else v
+            objs_new += R.obj_points(v, pal[i % len(pal)])
+        Th = hh[0].copy(); Th[2, 3] += dz
+        rs = lambda P: [(u * sx, v * sy, c, r) for u, v, c, r in P]
+        out = R.redraw(bgr, rs(R.hand_points(h0[0], h0[1], K, w2c) + objs), [])
+        if pivot is not None:
+            m = cv2.imread(os.path.join(so.all_data, fn, "mask_obj1.png"), 0)
+            if m is not None:
+                m = cv2.resize(m, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_NEAREST)
+                out = scale_object_pixels(out, m, (pivot[0] * sx, pivot[1] * sy), sc)
+        return R.redraw(out, [], rs(R.hand_points(Th, flag > 0.5, K, w2c) + objs_new))
+
+    def _load_image_tensor(self, d0: dict, idx: int, edit=None) -> torch.Tensor:
         if not self.img_name:
             return torch.zeros((3, self.H, self.W), dtype=torch.float32)
 
@@ -641,12 +812,17 @@ class FlowMatchingDataloader(Dataset):
             md = d0.get("metadata", {})
             h0 = int(md.get("h", 640) or 640)
             w0 = int(md.get("w", 640) or 640)
-            rgb = cv2.cvtColor(safe_imread_rgb(img_path, h0, w0), cv2.COLOR_BGR2RGB)
+            raw = safe_imread_rgb(img_path, h0, w0)
+            rgb = cv2.cvtColor(edit(raw) if edit is not None else raw, cv2.COLOR_BGR2RGB)
         else:
             # New: construct path from frame_dir + img_name, load at target resolution
             frame_dir = os.path.dirname(d0["obs"]["rgb_path"])
             img_path = os.path.join(frame_dir, self.img_name)
-            rgb = cv2.cvtColor(safe_imread_rgb(img_path, self.H, self.W), cv2.COLOR_BGR2RGB)
+            if edit is not None:                       # IDL G47: edit at native resolution, then resize
+                raw = cv2.resize(edit(cv2.imread(img_path)), (self.W, self.H), interpolation=cv2.INTER_AREA)
+            else:
+                raw = safe_imread_rgb(img_path, self.H, self.W)
+            rgb = cv2.cvtColor(raw, cv2.COLOR_BGR2RGB)
 
         # --- RNG Strategy ---
         def _make_rng(salt: int) -> np.random.RandomState:
@@ -683,7 +859,44 @@ class FlowMatchingDataloader(Dataset):
     # ---------------------
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         json_path0 = self.samples[idx]
-        d0 = read_json(json_path0)
+        self._g47_dz = 0.0
+        d0 = self._read(json_path0)
+        # IDL G47 (a): the shown hand (token + drawn gripper) may lag the true frame and its grasp flag may be
+        # stale; y_gnow = grasp label of the frame whose hand is shown ("should it be closed now").
+        d_in, g47_edit, y_gnow = d0, None, None
+        if json_path0 in self._g47_pos:
+            aug = self.enable_augmentation
+            dp = np.random.randint(1, self.g47_lag_max + 1) if aug and np.random.rand() < self.g47_lag_aug else 0
+            jp_hand = self._g47_rel(json_path0, -dp) if dp else json_path0
+            y_gnow = self._g47_label[jp_hand]
+            flag = y_gnow
+            if aug and self.g47_flag_noise > 0 and np.random.rand() < self.g47_flag_noise:
+                # the shown gripper state carries no information about y_gnow: the head must use where the hand is
+                flag = float(np.random.rand() < 0.5)
+            elif aug and np.random.rand() < self.g47_flag_lag:
+                # stale flag: the gripper state of up to g47_flag_lag_max frames earlier, preferring one that
+                # differs from now (otherwise the head just copies the input flag; transitions are rare)
+                for k in range(1, self.g47_flag_lag_max + 1):
+                    f = self._g47_label[self._g47_rel(jp_hand, -k)]
+                    if f != y_gnow:
+                        flag = f
+                        break
+            sc = None
+            if aug and np.random.rand() < self.g47_scale_aug:
+                # anisotropic: horizontal s_xy and vertical s_z drawn independently; the centre height follows
+                # s_z only. Image: u scaled by s_xy; v (oblique view: depth + height) by the mean of both.
+                s_xy = float(np.random.uniform(*self.g47_scale_range))
+                s_z = float(np.random.uniform(*self.g47_scale_z_range))
+                sc = (s_xy, 0.5 * (s_xy + s_z))
+                self._g47_dz = -(1.0 - s_z) * self.g47_obj_height / 2.0   # every later read is shifted
+                d0 = self._read(json_path0)
+            if dp or sc is not None or flag != self._g47_orig[json_path0]:
+                d_h = self._read(jp_hand) if dp else d0
+                hk, sd = self.hand_entity_key, self.single_hand_side
+                h_new = dict(d_h["entities"][hk][sd]); h_new["grasp"] = flag
+                ents = dict(d0["entities"]); ents[hk] = dict(ents.get(hk) or {}); ents[hk][sd] = h_new
+                d_in = dict(d0); d_in["entities"] = ents
+                g47_edit = (json_path0, jp_hand, flag, self._g47_dz, sc)
 
         # 1. Temporal Speed Perturbation: Safe Dynamic Stride Sample
         stride = 1
@@ -709,11 +922,12 @@ class FlowMatchingDataloader(Dataset):
             if np.random.rand() < AUG_INTERP_PROB:
                 alpha = np.random.rand()
 
-        d1 = read_json(json_path1) if alpha > 0 else d0
+        d1 = self._read(json_path1) if alpha > 0 else d0
         d_vis = d1 if alpha > 0.5 else d0  # Use visually closer frame for image
 
         # 3. Load Visual Representation
-        x_rgb = self._load_image_tensor(d_vis, idx)
+        x_rgb = self._load_image_tensor(d_vis, idx, edit=(
+            (lambda bgr: self._g47_edit_image(bgr, *g47_edit)) if g47_edit is not None and d_vis is d0 else None))
 
         # 4. Build Base Reference Frame & Tokens
         if alpha > 0 and d1 is not None:
@@ -721,7 +935,7 @@ class FlowMatchingDataloader(Dataset):
             x_ict_np, x_pcd_np, ict_mask_np = self._build_ict_interpolated(d0, d1, T_w2ref_base, alpha)
         else:
             T_w2ref_base = self._get_T_w2ref(d0)
-            x_ict_np, x_pcd_np, ict_mask_np = self._build_ict(d0, T_w2ref_base)
+            x_ict_np, x_pcd_np, ict_mask_np = self._build_ict(d_in, T_w2ref_base)
 
         anchor_uv = np.array([0.5, 0.5], dtype=np.float32)
         anchor_key = d0["metadata"].get("anchor_key", "obj1")
@@ -751,13 +965,31 @@ class FlowMatchingDataloader(Dataset):
 
             "task_id": torch.tensor(self.task_id, dtype=torch.int64),
             "phase_id": torch.tensor(self.sample_phase.get(json_path0, 0), dtype=torch.int64),
+            "y_gnow": torch.tensor([y_gnow if y_gnow is not None else 0.0], dtype=torch.float32),
         }
+
+        # 5b. IDL G47: strided ICT history, expressed in the CURRENT reference frame.
+        # Missing past frames (session start / no hand) repeat the next more recent entry,
+        # which is also what the robot sees at the start of an episode.
+        if self.use_ict_history:
+            hist, hmask = [], []
+            prev_ict, prev_mask = x_ict_np, ict_mask_np
+            for k in range(1, self.hist_len + 1):
+                pth = self._get_future_json_path(json_path0, -k * self.hist_stride)
+                dk = self._read(pth) if os.path.exists(pth) else None
+                if dk is not None and self._frame_has_required_fields(dk):
+                    prev_ict, _, prev_mask = self._build_ict(dk, T_w2ref_base)
+                hist.append(prev_ict); hmask.append(prev_mask)
+            if self.enable_augmentation and np.random.rand() < self.hist_dropout:
+                hist = [x_ict_np] * self.hist_len; hmask = [ict_mask_np] * self.hist_len
+            out["x_ict_hist"] = torch.from_numpy(np.stack(hist)).float()          # (H, T, D)
+            out["ict_mask_hist"] = torch.from_numpy(np.stack(hmask)).bool()        # (H, T)
 
         # 6. Temporal Contrastive Target Extraction (t + K)
         if self.use_aux_temporal_contrastive:
             future_idx_offset = self.pred_horizon * stride
             future_path = self._get_future_json_path(json_path0, future_idx_offset)
-            d_fut = read_json(future_path)
+            d_fut = self._read(future_path)
 
             if not d_fut:
                 d_fut = d0
@@ -767,6 +999,7 @@ class FlowMatchingDataloader(Dataset):
             out["ict_mask_future"] = torch.from_numpy(ict_mask_fut_np).bool()
 
         out.update(y_dict)
+        self._g47_dz = 0.0
         return out
 
 

@@ -37,7 +37,8 @@ class SimController:
         self.duration_smooth_param = float(c.get("duration_smooth_param", 1.0))
         self.grasp_threshold = float(c.get("grasp_threshold", 0.5))
         self.should_grasp_method = c.get("should_grasp_method", "first")
-        self.grasp_k = {"first_k": int(c.get("grasp_k_first", 1)), "last_k": int(c.get("grasp_k_last", 1)),
+        self.grasp_k = {"aligned_w": int(c.get("grasp_k_aligned", 3)),
+                        "first_k": int(c.get("grasp_k_first", 1)), "last_k": int(c.get("grasp_k_last", 1)),
                         "sum_k": int(c.get("grasp_k_sum", 3)), "any_k": int(c.get("grasp_k_any", 50))}
         self.use_safety_cage = bool(c.get("use_safety_cage", True))
         self.max_pos_step = float(c.get("max_pos_step", 0.018))
@@ -50,6 +51,13 @@ class SimController:
         # not in the real controller: pass the plan's velocity as the driver's goal feed-forward
         # velocity (trossen_arm set_cartesian_positions(goal_feedforward_velocities=...)); 0 = off
         self.feedforward_gain = float(c.get("feedforward_gain", 0.0))
+        # IDL G47 diagnosis: close the gripper only once the arm has reached the policy's own grasp point
+        # (the plan's target when its grasp vote turns on), holding that point meanwhile; no perception, no
+        # ground truth. {"tol": m, "max_t": s} or None (off).
+        sc = c.get("g47_settle_close") or None
+        self.settle = {"tol": float(sc.get("tol", 0.01)), "max_t": float(sc.get("max_t", 1.0))} \
+            if isinstance(sc, dict) else None
+        self._settle = {}
         # ---- grasp skill (not in the real controller; off by default) ----
         # refine the plan's pinch point with the perceived bread pose, close only once the arm
         # has arrived there (and hold still while closing), check the grip from the gripper
@@ -147,6 +155,10 @@ class SimController:
             return bool(np.any(g > th))
         if m == "any_first_k":     # grasp intent anywhere in the next k predicted steps (k = horizon == "any")
             return bool(np.any(g[: max(1, self.grasp_k["any_k"])] > th))
+        if m == "aligned":         # IDL G47: the grasp intent of the steps the arm is actually being sent to
+            lo = max(0, self.look_ahead_offset - self.grasp_k["aligned_w"])
+            hi = min(len(g), self.look_ahead_offset + self.grasp_k["aligned_w"] + 1)
+            return bool(np.mean(g[lo:hi] if hi > lo else g[-1:]) > th)
         if m == "average":
             return bool(np.mean(g) > th)
         if m == "last":
@@ -395,6 +407,16 @@ class SimController:
             target = np.array(traj[idx], dtype=np.float64)
             actual = arm.get_p_in_cam()
             want_close = self.shared_grip[side] > self.grasp_threshold
+            if self.settle is not None:
+                if not want_close:
+                    self._settle.pop(side, None)
+                elif not arm.gripper_cmd_closed():
+                    st = self._settle.setdefault(side, {"t0": self.t, "tgt": target.copy(), "n": 0})
+                    target = st["tgt"].copy()
+                    if np.linalg.norm(actual[:3] - target[:3]) > self.settle["tol"] and \
+                            self.t - st["t0"] < self.settle["max_t"]:
+                        want_close = False
+                        self.traj_idx[side] -= self.step_stride        # do not walk the plan while settling
             override = None
             if self.ga_on:
                 override, want_close = self._skill(side, arm, want_close, traj, idx, actual)

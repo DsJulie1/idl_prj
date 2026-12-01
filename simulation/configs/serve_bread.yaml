@@ -46,6 +46,10 @@ scene:
   bread:
     right: {type: croissant, pose: [0.46, -0.27, 95.0], scale: 1.06}   # 14.5 cm long, as in the human data
     left: {type: bun, pose: [0.46, 0.27, 85.0]}
+  # Held-out variants (generalization tests; props.py, normally set per scene by sampling.apply_variation):
+  #   bread.<side>.type: brioche | baguette | bagel;  plate_type: plate (default) | plate_small_white |
+  #   plate_large_terracotta | bowl | board;  table_look: maple (default) | walnut | white_laminate | granite |
+  #   gingham | dark_slate
   single:                  # used when mode == single (paper layout: plate left, bread right)
     plate: [0.47, 0.11, 0.0]
     bread: {type: croissant, pose: [0.47, -0.15, 95.0], scale: 1.06}
@@ -58,11 +62,21 @@ physics:
   bread_model: soft        # soft | rigid (convex parts + finger adhesion: the earlier proxy)
   soft:
     dof: trilinear
-    cells: {croissant: [4, 2, 2], bun: [4, 2, 2]}
+    cells: {croissant: [4, 2, 2], bun: [4, 2, 2],
+            brioche: [3, 3, 2], baguette: [6, 2, 2], bagel: [3, 3, 2]}   # held-out breads: ~2.5-3.5 cm cells as above
     young: 2.0e+4          # Pa; brioche crumb 20 +- 3 kPa, croissant ~15-60 kPa (docs/physics_params.md)
     poisson: 0.25
     damping: 0.03          # s, Rayleigh: crumb loss tangent 0.17 at ~1 Hz (the grasp time scale)
     radius: 0.001
+    # per-bread crumb parameters of the held-out evaluation breads (sampling.py bread_type; the training
+    # breads use the shared values above). Proxies, not measurements: crumb modulus grows ~ density^2
+    # (Gibson-Ashby foams), brioche is the 20 kPa reference; a lean baguette crumb is as soft but its thick crust
+    # stiffens the whole body (bulk 40 kPa, autotune range 10-60 kPa); a boiled bagel's dense chewy crumb
+    # (~0.45 g/cm3, twice brioche) gives ~60-100 kPa: 70 kPa.
+    kind:
+      brioche: {young: 2.0e+4}
+      baguette: {young: 4.0e+4}
+      bagel: {young: 7.0e+4}
   impratio: 100            # friction regulariser 1/100 of the normal one: sub-slip creep of a held bread 0.1-0.8 mm/s
                            # (impratio 10: 10x faster; the real bread does not visibly slip, docs/physics_params.md)
   # Contact: every bread contact takes the larger friction of the two surfaces (bread priority 0 like all
@@ -74,7 +88,9 @@ physics:
   table_friction: 0.45     # finished maple (0.3-0.6); also plate on table
   bread_priority: 0
   bread_solmix: 1000.0
-  bread_mass: {croissant: 0.050, bun: 0.075}
+  bread_mass: {croissant: 0.050, bun: 0.075,
+               # held-out breads, typical bakery weights: brioche roll 45 g, petit baguette 70 g, mini bagel 45 g
+               brioche: 0.045, baguette: 0.070, bagel: 0.045}
   # over-damped (damping ratio 3) so a dropped bread lands dead (e ~ 0.17, drop tests), but stiff in steady
   # state (solimp 0.995): the fingers' indentation comes from the crumb's E, not from contact penetration
   # (crumb cube: apparent E 16 kPa of 20, against 6.8 kPa with solimp 0.95)

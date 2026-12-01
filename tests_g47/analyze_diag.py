@@ -26,8 +26,37 @@ def classify(r):  # same rules as humanego_sim.evaluate.classify_failure
     if r.get("dist_to_plate_center", 1.0) > 0.16:
         return "dropped_in_transit"
     if r.get("done_reason") == "timeout":
-        return "timeout"
+        return "timeout_after_place" if r.get("placed") else "timeout"
     return "rim_or_edge"
+
+
+def placed_from_steps(e, hold_steps=2):
+    """Placement-completed for episodes recorded before runner.py logged it ('placed'), rebuilt from the diag
+    steps (one per policy call, ~0.3 s): after the bread was lifted above 7 cm, the gripper is open with the bread
+    over the plate and below 12 cm for hold_steps consecutive steps; afterwards it is not lifted > 3 cm again, and it
+    is on the plate at the end. Approximation: 'over the plate' is a circle of the plate radius (for the board the
+    half diagonal of its rectangle) and the table-contact test uses the final lowest_z only."""
+    r = e["per_side"]["right"]
+    if "placed" in r:
+        return bool(r["placed"] or r["success"])
+    if r["success"]:
+        return True
+    R = r.get("plate_reach", 0.16) - 0.0375
+    st = [s for s in e["steps"] if "ee_w" in s]
+    lifted, run, z0 = False, 0, None
+    for s in st:
+        b, pl = s["bread_w"], s["plate_w"]
+        if z0 is not None:
+            if b[2] > z0 + 0.03:
+                return False
+            continue
+        if b[2] > 0.07:
+            lifted = True
+        ok = lifted and s["gv"] < 0.5 and ((b[0] - pl[0]) ** 2 + (b[1] - pl[1]) ** 2) ** 0.5 < R and b[2] < 0.12
+        run = run + 1 if ok else 0
+        if run >= hold_steps:
+            z0 = b[2]
+    return bool(z0 is not None and r["dist_to_plate_center"] < R and r["lowest_z"] > 0.003 and r["bread_z"] < 0.12)
 
 
 def load(d):

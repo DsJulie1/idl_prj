@@ -25,12 +25,12 @@ from autotune.params import params_to_overrides  # noqa: E402
 from evaluate import parse_sets  # noqa: E402
 from humanego_sim.env import deep_update, load_config  # noqa: E402
 from humanego_sim.evaluate import evaluate, summarize  # noqa: E402
-from humanego_sim.robustness import CONDITIONS, condition  # noqa: E402
+from humanego_sim.robustness import CONDITIONS, HELDOUT_CONDITIONS, condition  # noqa: E402
 from humanego_sim.sampling import sample_scenes  # noqa: E402
 from humanego_sim.stats import check_seed, paired, summarize_ci  # noqa: E402
 
 ROOT = os.path.join(SIM, "runs", "robust_report")
-DEFAULT_CONDITIONS = [c for c in CONDITIONS] + ["all"]
+DEFAULT_CONDITIONS = [c for c in CONDITIONS if c not in HELDOUT_CONDITIONS] + ["all"]   # held-out objects: ask by name
 
 
 def tuned_overrides(robot: str) -> dict:

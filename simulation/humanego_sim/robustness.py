@@ -300,14 +300,19 @@ CONDITIONS = {
     "lighting": {"variation": {"light": {"intensity": 0.35, "tint": 0.12, "dir_deg": 25}}},
     "distractors": {"variation": {"distractors": {"n": [1, 3]}},
                     "set": {"perception": {"distractor_confusion": {"enabled": True}}}},
+    # held-out objects and appearances (props.py): generalization tests, not part of "all"
+    "bread_type": {"variation": {"bread_type": ["brioche", "baguette", "bagel"]}},
+    "plate_type": {"variation": {"plate_type": ["plate_small_white", "plate_large_terracotta", "bowl", "board"]}},
+    "table_look": {"variation": {"table_look": ["walnut", "white_laminate", "granite", "gingham", "dark_slate"]}},
 }
+HELDOUT_CONDITIONS = ("bread_type", "plate_type", "table_look")
 
 
 def combined_condition(names=None) -> dict:
     """All perturbations of `names` (default: every non-clean condition) at once."""
     from .env import deep_update
     out = {"set": {}, "variation": {}}
-    for n in names or [k for k in CONDITIONS if k not in ("clean", "dinosam")]:
+    for n in names or [k for k in CONDITIONS if k not in ("clean", "dinosam") + HELDOUT_CONDITIONS]:
         c = CONDITIONS[n]
         out["set"] = deep_update(out["set"], c.get("set", {}))
         out["variation"] = deep_update(out["variation"], c.get("variation", {}))
@@ -315,6 +320,16 @@ def combined_condition(names=None) -> dict:
 
 
 def condition(name: str) -> dict:
+    """A named condition, "a+b" (combined), "all", or "<variation kind>=<value>" for one scene-variation
+    setting, e.g. "bread_type=bagel", "table_look=gingham", 'plate_type=["bowl","board"]' (JSON or a name)."""
+    if "=" in name:
+        import json
+        k, v = name.split("=", 1)
+        try:
+            v = json.loads(v)
+        except ValueError:
+            pass
+        return {"variation": {k: v}}
     if name == "all":
         return combined_condition()
     if "+" in name:
