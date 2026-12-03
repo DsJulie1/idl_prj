@@ -368,23 +368,33 @@ class EpisodeRunner:
         self._lv_events.setdefault(side, []).append((round(controller.t, 2), "live", round(moved, 4)))
 
     def _g47_apply_residual(self, ctx, so, arm, t, raw, pT_world, grasp):
-        """IDL G47: residual offset / yaw on every pose of the chunk (in place) and the gripper override."""
+        """IDL G47: residual offset / yaw on every pose of the chunk (in place) and the gripper override.
+        The residual sees each arm in that arm's policy domain (the left arm mirrored, like the policy and its
+        perceived objects), so a residual trained on the right arm applies to the left; its offset and turn are
+        mirrored back before they touch the real chunk (raw / pT_world are real camera / world frame)."""
         from scipy.spatial.transform import Rotation as Rot
         env = self.env
         Tcw = env.T_cam_in_world
-        Tee = Tcw @ arm.get_T_ee_in_cam()
+        S = np.diag([-1.0, 1.0, 1.0]) if ctx.is_flip else np.eye(3)
+        Tee_c = arm.get_T_ee_in_cam()
+        Tee = Tcw @ (mirror_pose(Tee_c) if ctx.is_flip else Tee_c)
         Tb = so.dynamic_obj_poses.get(self.anchor_key)
         bread_w = None if Tb is None else (Tcw @ np.asarray(Tb, float))[:3, 3]
         k3 = (so.objs_meta.get(self.anchor_key) or {}).get("kpts_3d")
         kpts_w = None if k3 is None or len(k3) < 3 else (Tcw[:3, :3] @ np.asarray(k3, float).T).T + Tcw[:3, 3]
         g = np.asarray(grasp, float).ravel()
+        Rcw = Tcw[:3, :3]
+        tw = np.asarray(pT_world[min(10, len(pT_world) - 1)], float)
+        tgt = Rcw @ (S @ (Rcw.T @ (tw - Tcw[:3, 3]))) + Tcw[:3, 3] if ctx.is_flip else tw   # into this arm's domain
         dp, yaw, gov = self._g47_res.step(ctx.side, t, Tee[:3, 3], Tee[:3, :3], bread_w, kpts_w,
-                                          np.asarray(pT_world[min(10, len(pT_world) - 1)]), float(g[:10].mean()),
+                                          tgt, float(g[:10].mean()),
                                           float(arm.finger_opening()), bool(arm.gripper_cmd_closed()))
         if np.any(dp) or yaw:
-            Rcw = Tcw[:3, :3]
             dpc = Rcw.T @ dp
             Ry = Rcw.T @ Rot.from_rotvec([0.0, 0.0, yaw]).as_matrix() @ Rcw
+            if ctx.is_flip:                                                 # back to the real camera frame
+                dpc, Ry = S @ dpc, S @ Ry @ S
+                dp = Rcw @ dpc
             for k in range(len(raw)):
                 raw[k] = np.r_[raw[k][:3] + dpc, Rot.from_matrix(Ry @ Rot.from_rotvec(raw[k][3:6]).as_matrix()).as_rotvec(),
                                raw[k][6:]]
@@ -563,7 +573,7 @@ class EpisodeRunner:
             if not np.any(np.isnan(pt)):
                 raw.append(pt)
                 pT_world.append((env.T_cam_in_world @ np.append(pt[:3], 1.0))[:3])
-        if self._g47_res is not None and not ctx.is_flip and len(raw):
+        if self._g47_res is not None and len(raw):
             grasp = self._g47_apply_residual(ctx, so, arm, t, raw, pT_world, grasp)
         if ctx.forced_lift_counter > 0:
             ctx.forced_lift_counter -= 1

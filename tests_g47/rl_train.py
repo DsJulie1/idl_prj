@@ -24,7 +24,7 @@ V3 = {"grasp_latch": False, "use_idle_done": False, "should_grasp_method": "alig
 
 def overrides(a, pol_path):
     c = dict(V3)
-    c["g47_residual"] = {"path": pol_path, "mode": a.mode}
+    c["g47_residual"] = {"path": pol_path, "mode": a.mode, "until_lift": bool(a.until_lift)}
     if not a.no_stop:
         c["g47_rl_stop"] = {"lift_z": 0.10, "t_max": a.t_max}
     return {"profile": "production", "mode": "single", "policy": {"ckpt": a.ckpt}, "control": c}
@@ -82,6 +82,8 @@ def main():
     ap.add_argument("--no_stop", action="store_true")
     ap.add_argument("--t_max", type=float, default=20.0)
     ap.add_argument("--init", default=None)
+    ap.add_argument("--seed", type=int, default=None)            # torch seed (network init, PPO minibatches)
+    ap.add_argument("--until_lift", type=int, default=0)         # 0 = recipe of run2 (training episodes end at the lift anyway)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--ppo_epochs", type=int, default=8)
     ap.add_argument("--minibatch", type=int, default=256)
@@ -93,6 +95,8 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     pol_path = os.path.join(a.out, "policy.pt")
+    if a.seed is not None:
+        torch.manual_seed(a.seed)
     net = ResidualNet()
     if a.init:
         net.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=False))
