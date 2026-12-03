@@ -406,7 +406,7 @@ class EpisodeRunner:
     def _g47_rl_done(self) -> bool:
         """IDL G47 RL episode cut: the bread is held lifted (grasp outcome known) or the time cap is reached."""
         c = self._g47_rl_stop
-        for s in self.env.sides:
+        for s in self._g47_rl_out:
             if (self.env.object_pos(f"bread_{s}")[2] > float(c.get("lift_z", 0.10))
                     and self.env.arms[s].gripper_cmd_closed()):
                 self._g47_rl_out[s]["lifted"] = True
@@ -686,7 +686,8 @@ class EpisodeRunner:
         start_delay = float(cc.get("bimanual_start_delay", 6.0))
         if self._g47_res is not None:
             self._g47_res.reset(seed)
-        self._g47_rl_out = {s: {"lifted": False, "bread0": env.object_pos(f"bread_{s}")[:2].copy()} for s in sides}
+        rl_sides = (self._g47_rl_stop or {}).get("sides") or sides     # g47_rl_stop.sides: arms whose grasp ends the episode
+        self._g47_rl_out = {s: {"lifted": False, "bread0": env.object_pos(f"bread_{s}")[:2].copy()} for s in sides if s in rl_sides}
 
         P = float(cc.get("policy_period", 0.3))
         Tc = 1.0 / float(cc.get("control_freq", 10.0))

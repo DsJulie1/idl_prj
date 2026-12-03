@@ -75,8 +75,11 @@ class ResidualRunner:
         self.path = cfg.get("path")
         self.mode = str(cfg.get("mode", "sample"))            # sample | mean | zero
         self.until_lift = bool(cfg.get("until_lift", True))
+        self.sides = cfg.get("sides")                         # None = every arm; e.g. ["left"] while training the left arm
+        self.path_left = cfg.get("path_left")                 # separate network for the left arm (None = share `path`)
         self.net, self._mtime = ResidualNet(), None
-        self.net.eval()
+        self.net_left, self._mtime_left = ResidualNet(), None
+        self.net.eval(); self.net_left.eval()
 
     def reset(self, seed: int):
         if self.path and os.path.exists(self.path):
@@ -84,6 +87,11 @@ class ResidualRunner:
             if m != self._mtime:
                 self.net.load_state_dict(torch.load(self.path, map_location="cpu", weights_only=False))
                 self._mtime = m
+        if self.path_left and os.path.exists(self.path_left):
+            m = os.path.getmtime(self.path_left)
+            if m != self._mtime_left:
+                self.net_left.load_state_dict(torch.load(self.path_left, map_location="cpu", weights_only=False))
+                self._mtime_left = m
         self.gen = torch.Generator().manual_seed(int(seed) + 777)
         self.state: Dict[str, dict] = {}
         self.log = []
@@ -92,6 +100,9 @@ class ResidualRunner:
              kpts_w: Optional[np.ndarray], bc_target_w: np.ndarray, bc_grasp: float, opening: float,
              cmd_closed: bool):
         """Returns (dp_world (3,), yaw (rad), grasp override or None) for this policy call."""
+        if self.sides is not None and side not in self.sides:
+            return np.zeros(3), 0.0, None
+        net = self.net_left if (side == "left" and self.path_left) else self.net
         st = self.state.setdefault(side, {"hold_until": -1.0, "delay_used": 0.0, "prev_cmd_z": None, "n": 0,
                                           "last_t": None, "z0": None, "lifted": False})
         if bread_w is not None:
@@ -125,7 +136,7 @@ class ResidualRunner:
         st["n"] += 1
         o = torch.from_numpy(obs)[None]
         with torch.no_grad():
-            nd, cd = self.net.dist(o)
+            nd, cd = net.dist(o)
             if self.mode == "zero":
                 u, c = torch.zeros(1, ACT_DIM), torch.zeros(1, dtype=torch.long)
             elif self.mode == "mean":

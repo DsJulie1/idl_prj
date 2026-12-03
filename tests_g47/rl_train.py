@@ -2,6 +2,7 @@
 
   python tests_g47/rl_train.py --out /workspace/rl/run1 --iters 40            # train
   python tests_g47/rl_train.py --out /workspace/rl/g0 --mode zero --iters 1   # G0: residual off (sanity)
+  python tests_g47/rl_train.py --out /workspace/rl/left1 --arm left           # left arm, two-arm scenes
 
 Episodes are cut once the grasp outcome is known (bread held > 10 cm up, or 20 s). Practice scenes: croissant / bun /
 brioche with +-20 % size, seeds 50000+ (never the eval seeds 7777 / 8888 / 9001+). Reward: +1 bread lifted and held,
@@ -24,17 +25,23 @@ V3 = {"grasp_latch": False, "use_idle_done": False, "should_grasp_method": "alig
 
 def overrides(a, pol_path):
     c = dict(V3)
-    c["g47_residual"] = {"path": pol_path, "mode": a.mode, "until_lift": bool(a.until_lift)}
+    c["g47_residual"] = {"path": pol_path, "mode": a.mode, "until_lift": bool(a.until_lift), "sides": [a.arm]}
     if not a.no_stop:
-        c["g47_rl_stop"] = {"lift_z": 0.10, "t_max": a.t_max}
-    return {"profile": "production", "mode": "single", "policy": {"ckpt": a.ckpt}, "control": c}
+        c["g47_rl_stop"] = {"lift_z": 0.10, "t_max": a.t_max, "sides": [a.arm]}
+    return {"profile": "production", "mode": scene_mode(a), "policy": {"ckpt": a.ckpt}, "control": c}
+
+
+def scene_mode(a):
+    """The right arm trains in the single-arm scenes; the left arm in the two-arm scenes (the right arm runs the
+    plain released policy there, the left arm starts after the simulator's 6 s bimanual delay)."""
+    return "single" if a.arm == "right" else "bimanual"
 
 
 def episode_data(r, a):
     """(steps of the right arm, reward per step) for one episode result."""
     rl = (r.get("metrics") or {}).get("g47_rl") or {}
-    out = (rl.get("out") or {}).get("right", {})
-    st = [s for s in rl.get("steps", []) if s["side"] == "right"]
+    out = (rl.get("out") or {}).get(a.arm, {})
+    st = [s for s in rl.get("steps", []) if s["side"] == a.arm]
     lifted = bool(out.get("lifted"))
     R = 1.0 if lifted else (-0.5 if out.get("shift", 0.0) > 0.03 else 0.0)
     rew = [-a.act_cost * float(np.mean(np.tanh(np.asarray(s["u"])) ** 2)) for s in st]
@@ -80,7 +87,8 @@ def main():
     ap.add_argument("--variation", default='{"bread_type": ["croissant", "bun", "brioche"], "bread_scale": 0.2}')
     ap.add_argument("--mode", default="sample")                  # sample | mean | zero
     ap.add_argument("--no_stop", action="store_true")
-    ap.add_argument("--t_max", type=float, default=20.0)
+    ap.add_argument("--t_max", type=float, default=None)          # default 20 s (right), 26 s (left: 6 s start delay)
+    ap.add_argument("--arm", default="right", choices=["right", "left"])
     ap.add_argument("--init", default=None)
     ap.add_argument("--seed", type=int, default=None)            # torch seed (network init, PPO minibatches)
     ap.add_argument("--until_lift", type=int, default=0)         # 0 = recipe of run2 (training episodes end at the lift anyway)
@@ -93,6 +101,8 @@ def main():
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
     a = ap.parse_args()
+    if a.t_max is None:
+        a.t_max = 20.0 if a.arm == "right" else 26.0
     os.makedirs(a.out, exist_ok=True)
     pol_path = os.path.join(a.out, "policy.pt")
     if a.seed is not None:
@@ -111,7 +121,7 @@ def main():
         for it in range(a.iters):
             t0 = time.time()
             sd = a.seed_base + it
-            scenes = sample_scenes(a.eps, sd, "single", 1.0, variation=var)
+            scenes = sample_scenes(a.eps, sd, scene_mode(a), 1.0, variation=var)
             jobs = [(i, sc, sd * 1000 + i, None, False) for i, sc in enumerate(scenes)]
             res = list(pool.imap_unordered(E._worker_run, jobs))
             errs = [r for r in res if "error" in r]
@@ -121,7 +131,7 @@ def main():
                     continue
                 st, rew, lf, out = episode_data(r, a)
                 lifted.append(lf); shifts.append(out.get("shift", 0.0)); n_act.append(len(st))
-                succ.append(bool(r["per_side"]["right"]["success"]))
+                succ.append(bool(r["per_side"][a.arm]["success"]))
                 if not st:
                     continue
                 with torch.no_grad():
