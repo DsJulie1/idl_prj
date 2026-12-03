@@ -7,6 +7,9 @@ of the human policy's chunk:
   * a turn of the hand about the world vertical (<= MAX_YAW),
 and picks how the gripper closes: follow the human policy / keep it open (at most DELAY_MAX s per episode) / close
 now (then held closed for CLOSE_HOLD s). Its inputs are what a real rig has (perceived bread, proprioception).
+It acts only until the perceived bread has first been lifted (LIFT_DZ above where it was first seen): training
+episodes end at the lift, and after release the perceived bread stays next to the hand, which would otherwise keep
+the gate open in a state the network never saw (cfg until_lift: false restores the old behaviour).
 Trained with PPO in simulation (scripts in tests_g47/rl_*.py); runner.py calls `ResidualRunner.step`.
 """
 from __future__ import annotations
@@ -26,6 +29,7 @@ MAX_YAW = np.radians(30.0)
 GATE_FAR, GATE_NEAR = 0.10, 0.05   # m from the perceived bread centre: residual weight 0 -> 1
 DELAY_MAX = 1.5                 # s of "keep open" per episode
 CLOSE_HOLD = 1.5                # s the gripper stays closed after "close now"
+LIFT_DZ = 0.05                  # m the perceived bread must rise for the residual to switch off for good
 OBS_SCALE = np.array([0.05, 0.05, 0.05,  0.10, 0.05, 0.05,  0.05, 0.05, 0.05,  1.0,  1.0, 1.0,  0.08, 1.0,  0.02, 10.0],
                      np.float32)
 
@@ -70,6 +74,7 @@ class ResidualRunner:
     def __init__(self, cfg: dict):
         self.path = cfg.get("path")
         self.mode = str(cfg.get("mode", "sample"))            # sample | mean | zero
+        self.until_lift = bool(cfg.get("until_lift", True))
         self.net, self._mtime = ResidualNet(), None
         self.net.eval()
 
@@ -88,7 +93,14 @@ class ResidualRunner:
              cmd_closed: bool):
         """Returns (dp_world (3,), yaw (rad), grasp override or None) for this policy call."""
         st = self.state.setdefault(side, {"hold_until": -1.0, "delay_used": 0.0, "prev_cmd_z": None, "n": 0,
-                                          "last_t": None})
+                                          "last_t": None, "z0": None, "lifted": False})
+        if bread_w is not None:
+            if st["z0"] is None:
+                st["z0"] = float(bread_w[2])
+            elif self.until_lift and cmd_closed and bread_w[2] > st["z0"] + LIFT_DZ:
+                st["lifted"] = True
+        if st["lifted"]:
+            return np.zeros(3), 0.0, None
         hold = t < st["hold_until"]
         dt = 0.0 if st["last_t"] is None else t - st["last_t"]
         st["last_t"] = t
