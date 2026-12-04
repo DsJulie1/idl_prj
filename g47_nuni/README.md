@@ -20,7 +20,7 @@ and its 29-D ICT tokens `[left hand, right hand, obj1, obj2]`. What changes:
 4. **Multi-task training.** One model on `serve_bread` + `water_flowers`, with a task token.
 5. **Label fix.** In the released labels the grasped bread stays at its first pose; we re-attach it to the hand
    from the grasp onward (`phases.relatch`). The simulator moves the bread with the hand, so without this the
-   ICT-only policy fails almost always (B0-raw: 3.3%).
+   ICT-only policy fails almost always (B0raw: 3.3%, see Baseline).
 
 Recordings 000-004 of each task are held out; everything else is used for training.
 
@@ -32,6 +32,30 @@ Recordings 000-004 of each task are held out; everything else is used for traini
 | released | HumanEgo released checkpoint (vision + ICT) | - |
 
 All: 6000 steps, AdamW, lr 1e-4 x sqrt(batch/32), cosine schedule, EMA, bf16, 3 training seeds (0, 1, 2).
+
+## Baseline (B0)
+
+B0 is HumanEgo's flow-matching policy trained on ICT tokens only (no image input) for `serve_bread`. Two things
+differ from the HumanEgo release, and Nuni and B1 share both:
+
+1. **Label fix** (`phases.relatch`, applied in `data.load_task`). In the released `training_data.json`, the obj
+   tokens keep the bread at its first pose after the hand closes on it. The simulator moves the grasped bread with
+   the hand, so at test time the policy sees obj tokens it never saw in training. `relatch` replays the
+   simulator's grasp rule on each demo and moves the bread with the hand from the grasp onward.
+2. **Training schedule.** Batch 512 (1024 for multi-task), 6000 steps, lr scaled by sqrt(batch/32); HumanEgo's
+   optimiser settings and loss are otherwise kept.
+
+B0raw is B0 trained on the released labels without the fix (`--id B0raw`). On scene seed 9001 (3 training seeds,
+600 arm episodes per condition):
+
+| | both-arm success, no noise | noise | arms dropped in transit, no noise |
+|---|---|---|---|
+| B0raw | 3.3 [1.3, 5.7] | 2.0 [0.3, 4.0] | 43.5% |
+| B0 | 53.3 [46.3, 60.3] | 46.3 [38.7, 54.0] | 11.8% |
+| B0 - B0raw | +50.0 [+42.7, +57.3] | +44.3 [+36.7, +52.0] | |
+
+93.5% of B0raw arms grasp and lift the bread; the failures come after that (dropped in transit 43.5%, time out
+30.7% of arms). B0raw was not run on 9002.
 
 ## Results
 
@@ -90,6 +114,7 @@ for s in 0 1 2; do
   python -m pact.train --id Nuni --seed $s --steps 6000 --bs 1024
   python -m pact.train --id B1   --seed $s --steps 6000 --bs 1024
   python -m pact.train --id B0   --seed $s --steps 6000 --bs 512
+  python -m pact.train --id B0raw --seed $s --steps 6000 --bs 512   # optional: released labels, no fix
 done
 
 # 3. closed-loop evaluation in the HumanEgo simulator (results/sim/<job>.json)
@@ -98,5 +123,5 @@ python -m pact.sim_eval --jobs jobs_9001.json --workers 96 --gpus 4
 ```
 
 One Nuni run took about 36 min on one GPU. `train.py` and `model.py` also contain the other variants we tried
-(phase gates, phase tokens, precision-weighted fusion, counterfactual synthesis); only Nuni, B0 and B1 are
+(phase gates, phase tokens, precision-weighted fusion, counterfactual synthesis); only Nuni, B0, B0raw and B1 are
 described here.

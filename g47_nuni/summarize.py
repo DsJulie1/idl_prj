@@ -21,6 +21,7 @@ for sc in (9001, 9002):
         both = {i: np.stack([v[s] for s in sorted(v)]).min(2).mean(0) for (a, b, i), v in D.items() if (a, b) == (sc, nz)}
         for i, x in sorted(both.items(), key=lambda t: -t[1].mean()):
             lo, hi = boot(x); print(f"  {i:9s} {x.mean()*100:5.1f}  [{lo:4.1f}, {hi:4.1f}]  ({len(D[sc, nz, i])} train seed)")
-        for a, b in (("Nuni", "B0"), ("Nuni", "B1"), ("Nuni", "released")):
+        for a, b in (("Nuni", "B0"), ("Nuni", "B1"), ("Nuni", "released"), ("B0", "B0raw")):
+            if b not in both: continue
             x = both[a] - both[b]; lo, hi = boot(x)
             print(f"  {a} - {b:8s} {x.mean()*100:+5.1f}  [{lo:+5.1f}, {hi:+5.1f}]")
