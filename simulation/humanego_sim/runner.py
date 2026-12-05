@@ -150,6 +150,49 @@ class EpisodeRunner:
             closed = closed or arm.gripper_settled_closed()
         return 1.0 if closed else 0.0
 
+    def _g47_pose_noise(self, side_objs: dict) -> None:
+        """IDL G47 robustness test, perception.g47_pose_noise {enabled, trans_m, rot_deg}: an error in the
+        robot's t = 0 estimate of each object. Per episode and per arm, every perceived object is shifted by
+        trans_m in a random horizontal direction and turned by +-rot_deg about the vertical through its
+        origin (world frame). Pose, 3D keypoints and the dynamic pose move together, so the tokens, the
+        drawn contour dots and the perceived geometry stay consistent; heights are unchanged. Drawn from
+        its own stream, so every policy sees the same errors on the same scene."""
+        pn = (self.cfg.get("perception", {}) or {}).get("g47_pose_noise") or {}
+        self._g47_noise_info = None
+        if not pn.get("enabled"):
+            return
+        from scipy.spatial.transform import Rotation
+        from . import robustness as rb
+        rng = rb.child_rng(self.env.rng, 47)
+        trans, rot = float(pn.get("trans_m", 0.01)), float(pn.get("rot_deg", 5.0))
+        Tcw = self.env.T_cam_in_world
+        Twc = np.linalg.inv(Tcw)
+        info = {}
+        for s in sorted(side_objs):
+            so = side_objs[s]
+            for k in sorted(so.objs_meta):
+                th, sg = float(rng.uniform(0.0, 2 * np.pi)), float(rng.choice([-1.0, 1.0]))
+                m = so.objs_meta[k]
+                T = np.asarray(m["T_obj_in_cam_static"], float)
+                Tc = mirror_pose(T) if s == "left" else T          # left-arm perception lives in the mirrored image
+                Tw = Tcw @ Tc
+                Tw2 = Tw.copy()
+                Tw2[:3, :3] = Rotation.from_euler("z", sg * rot, degrees=True).as_matrix() @ Tw[:3, :3]
+                Tw2[:3, 3] = Tw[:3, 3] + trans * np.array([np.cos(th), np.sin(th), 0.0])
+                Tc2 = Twc @ Tw2
+                T2 = mirror_pose(Tc2) if s == "left" else Tc2
+                D = T2 @ np.linalg.inv(T)                            # the same rigid error in this side's frame
+                m["T_obj_in_cam_static"] = T2
+                k3 = np.asarray(m.get("kpts_3d", []), float).reshape(-1, 3)
+                if len(k3):
+                    m["kpts_3d"] = (D[:3, :3] @ k3.T).T + D[:3, 3]
+                if k in so.dynamic_obj_poses:
+                    so.dynamic_obj_poses[k] = D @ np.asarray(so.dynamic_obj_poses[k], float)
+                if k == self.anchor_key and so.T_anchor_in_cam_static is not None:
+                    so.T_anchor_in_cam_static = T2.copy()
+                info[f"{s}/{k}"] = {"dir_deg": round(np.degrees(th), 1), "yaw_deg": sg * rot}
+        self._g47_noise_info = info
+
     def _perceived_geometry(self, side: str, so) -> dict:
         """What the robot knows about the scene from its own perception at t = 0 (world frame):
         bread centre / long axis / extent from its keypoints, and a place height over the plate."""
@@ -658,6 +701,7 @@ class EpisodeRunner:
             tr.update(init_state=self._phys_state(), policy=[], ticks=[], pre=[],
                       noise=self.policy.noise.detach().cpu().numpy().reshape(-1).astype(float).tolist())
         side_objs = self.perception.estimate_objects(sides, shared_context=True)
+        self._g47_pose_noise(side_objs)
         if tr is not None:
             tr["perception"] = {s: {"meta": {k: {"T_static": np.asarray(v["T_obj_in_cam_static"], float).tolist(),
                                                  "kpts_local": np.asarray(v["kpts_local"], float).tolist()}
