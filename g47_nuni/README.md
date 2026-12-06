@@ -122,6 +122,10 @@ python make_jobs.py --scene 9001 > jobs_9001.json
 python -m pact.sim_eval --jobs jobs_9001.json --workers 96 --gpus 4
 ```
 
+Trained Nuni checkpoints (seeds 0, 1, 2; 6000 steps, batch 1024) are in `results/ckpt/Nuni_s{0,1,2}/model.pt`,
+each with its `train.json` (loss history). `model.pt` also stores the variant, task list and dataset stats, so
+`pact.sim_eval` can load it directly (`torch.load(..., weights_only=False)`).
+
 One Nuni run took about 36 min on one GPU. `train.py` and `model.py` also contain the other variants we tried
 (phase gates, phase tokens, precision-weighted fusion, counterfactual synthesis); only Nuni, B0, B0raw and B1 are
 described here.
