@@ -35,17 +35,18 @@ OBS_SCALE = np.array([0.05, 0.05, 0.05,  0.10, 0.05, 0.05,  0.05, 0.05, 0.05,  1
 
 
 class ResidualNet(nn.Module):
-    def __init__(self, hidden: int = 64):
+    def __init__(self, hidden: int = 64, scratch: bool = False):   # IDL G47 E10 scratch: scratch keeps the default random init
         super().__init__()
         self.pi = nn.Sequential(nn.Linear(OBS_DIM, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh())
         self.mu = nn.Linear(hidden, ACT_DIM)
         self.close = nn.Linear(hidden, N_CLOSE)
         self.log_std = nn.Parameter(torch.full((ACT_DIM,), float(np.log(0.3))))
         self.v = nn.Sequential(nn.Linear(OBS_DIM, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh(), nn.Linear(hidden, 1))
-        nn.init.zeros_(self.mu.weight); nn.init.zeros_(self.mu.bias)          # starts as the human policy
-        nn.init.zeros_(self.close.weight)
-        with torch.no_grad():
-            self.close.bias.copy_(torch.tensor([2.0, 0.0, 0.0]))              # P(follow) ~ 0.78 at the start
+        if not scratch:
+            nn.init.zeros_(self.mu.weight); nn.init.zeros_(self.mu.bias)          # starts as the human policy
+            nn.init.zeros_(self.close.weight)
+            with torch.no_grad():
+                self.close.bias.copy_(torch.tensor([2.0, 0.0, 0.0]))              # P(follow) ~ 0.78 at the start
 
     def dist(self, obs: torch.Tensor):
         h = self.pi(obs)
@@ -77,6 +78,7 @@ class ResidualRunner:
         self.until_lift = bool(cfg.get("until_lift", True))
         self.sides = cfg.get("sides")                         # None = every arm; e.g. ["left"] while training the left arm
         self.path_left = cfg.get("path_left")                 # separate network for the left arm (None = share `path`)
+        self.scratch = bool(cfg.get("scratch", False))        # IDL G47 E10 scratch
         self.net, self._mtime = ResidualNet(), None
         self.net_left, self._mtime_left = ResidualNet(), None
         self.net.eval(); self.net_left.eval()
@@ -131,6 +133,8 @@ class ResidualRunner:
         tgt = np.r_[(bc_target_w[:2] - bread_w[:2]) @ P, bc_target_w[2] - bread_w[2]]
         fx = ee_R_w[:2, 0]; fx = fx / (np.linalg.norm(fx) + 1e-9)     # finger-opening axis in xy
         c2 = 2.0 * np.arctan2(fx[1] * ax[0] - fx[0] * ax[1], fx @ ax)   # axis-symmetric angle to the long axis
+        if self.scratch:                                        # IDL G47 E10 scratch: no human target / command in the input
+            tgt, bc_grasp = np.zeros(3), 0.0
         obs = np.r_[rel, L, W, H, tgt, bc_grasp, np.cos(c2), np.sin(c2), opening, float(cmd_closed), z_err,
                     st["n"] / 10.0].astype(np.float32) / OBS_SCALE
         st["n"] += 1
@@ -155,6 +159,15 @@ class ResidualRunner:
             st["delay_used"] += max(dt, 0.3)
         self.log.append({"side": side, "t": round(t, 3), "obs": obs.tolist(), "u": u[0].tolist(), "c": c,
                          "logp": logp, "w": w})
+        if self.scratch:                                        # IDL G47 E10 scratch: absolute grasp target, own gripper decision
+            tw = np.r_[bread_w[:2] + P @ np.array([a[0], a[1]]) * 0.05, bread_w[2] + a[2] * 0.05]
+            dp = w * (tw - np.asarray(bc_target_w, float))
+            psi = 0.5 * c2                                          # finger angle to the long axis (axis-symmetric)
+            err = (a[3] * np.pi / 2 - psi + np.pi / 2) % np.pi - np.pi / 2
+            if c == 2:
+                st["hold_until"] = t + 1e9                          # closed until the lift
+                return dp, float(w * err), 1.0
+            return dp, float(w * err), 0.0
         dl, ds, dz, dyaw = a[0] * MAX_D * w, a[1] * MAX_D * w, a[2] * MAX_D * w, a[3] * MAX_YAW * w
         dp = np.r_[P @ np.array([dl, ds]), dz]
         g = None

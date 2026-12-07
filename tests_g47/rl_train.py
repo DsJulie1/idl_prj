@@ -26,6 +26,8 @@ V3 = {"grasp_latch": False, "use_idle_done": False, "should_grasp_method": "alig
 def overrides(a, pol_path):
     c = dict(V3)
     c["g47_residual"] = {"path": pol_path, "mode": a.mode, "until_lift": bool(a.until_lift), "sides": [a.arm]}
+    if a.scratch:                                               # IDL G47 E10 scratch
+        c["g47_residual"]["scratch"] = True
     if not a.no_stop:
         c["g47_rl_stop"] = {"lift_z": 0.10, "t_max": a.t_max, "sides": [a.arm]}
     return {"profile": "production", "mode": scene_mode(a), "policy": {"ckpt": a.ckpt}, "control": c}
@@ -100,6 +102,7 @@ def main():
     ap.add_argument("--act_cost", type=float, default=0.02)
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
+    ap.add_argument("--scratch", action="store_true")            # IDL G47 E10 scratch: grasp policy without the human prior
     a = ap.parse_args()
     if a.t_max is None:
         a.t_max = 20.0 if a.arm == "right" else 26.0
@@ -107,7 +110,7 @@ def main():
     pol_path = os.path.join(a.out, "policy.pt")
     if a.seed is not None:
         torch.manual_seed(a.seed)
-    net = ResidualNet()
+    net = ResidualNet(scratch=a.scratch)                     # IDL G47 E10 scratch
     if a.init:
         net.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=False))
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)

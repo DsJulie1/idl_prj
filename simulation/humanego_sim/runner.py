@@ -171,6 +171,8 @@ class EpisodeRunner:
         for s in sorted(side_objs):
             so = side_objs[s]
             for k in sorted(so.objs_meta):
+                if pn.get("objects") and k not in pn["objects"]:   # IDL G47 E12 objects filter
+                    continue
                 th, sg = float(rng.uniform(0.0, 2 * np.pi)), float(rng.choice([-1.0, 1.0]))
                 m = so.objs_meta[k]
                 T = np.asarray(m["T_obj_in_cam_static"], float)
@@ -618,6 +620,13 @@ class EpisodeRunner:
                 pT_world.append((env.T_cam_in_world @ np.append(pt[:3], 1.0))[:3])
         if self._g47_res is not None and len(raw):
             grasp = self._g47_apply_residual(ctx, so, arm, t, raw, pT_world, grasp)
+        off = self.cc.get("g47_left_offset_w")      # IDL G47 E6/E7: constant world shift of the left arm's targets (off by default)
+        if off and ctx.is_flip and len(raw):
+            d_w = np.asarray(off, float)
+            d_c = env.T_cam_in_world[:3, :3].T @ d_w
+            for k in range(len(raw)):
+                raw[k] = np.r_[raw[k][:3] + d_c, raw[k][3:]]
+                pT_world[k] = np.asarray(pT_world[k]) + d_w
         if ctx.forced_lift_counter > 0:
             ctx.forced_lift_counter -= 1
         if self.diag and self.diag[-1]["side"] == ctx.side and self.diag[-1]["t"] == round(t, 4):
@@ -629,6 +638,10 @@ class EpisodeRunner:
                 "plate_w": np.round(env.body_T_world("plate")[:3, 3], 4).tolist(),
                 "belief_w": {k: w(v) for k, v in so.dynamic_obj_poses.items()},
                 "pred_w": np.round(np.asarray(pT_world), 4)[[0, len(pT_world) // 2, -1]].tolist() if len(pT_world) else None})
+            if self.cc.get("g47_log_orient"):           # IDL G47 E6/E7: orientations for the drop analysis (off by default)
+                Re = (Tcw @ np.asarray(arm.get_T_ee_in_cam(), float))[:3, :2]
+                Rb = np.asarray(env.body_T_world(f"bread_{ctx.side}"), float)[:3, :2]
+                self.diag[-1].update({"ee_R2": np.round(Re, 4).tolist(), "bread_R2": np.round(Rb, 4).tolist()})
         return raw, grasp, vis, np.array(pT_world), float(done_prob)
 
     # ------------------------------------------------------------------
