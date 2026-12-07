@@ -155,10 +155,11 @@ def classify_failure(side_res: dict) -> str:
     d = side_res.get("dist_to_plate_center", 1.0)
     if not lifted:
         return "grasp_missed"            # gripper closed but the bread never left the table
-    if d > 0.16:
+    if d > side_res.get("plate_reach", 0.16):     # 0.16 = default plate rim (R 12.25 cm) + 3.75 cm
         return "dropped_in_transit"
     if side_res.get("done_reason") == "timeout":
-        return "timeout"
+        # IDL G47: placed and released correctly, then the gripper closed again because the done head never fired
+        return "timeout_after_place" if side_res.get("placed") else "timeout"
     return "rim_or_edge"
 
 
@@ -166,6 +167,10 @@ def summarize(results: List[dict]) -> Dict:
     from .stats import summarize_ci
     n = len(results)
     ns = sum(1 for r in results if r.get("success"))
+    # IDL G47 placement-completed rate: all sides placed (see runner._place), whether or not the gripper is open
+    # at the end. Reported next to the strict success rate.
+    npl = sum(1 for r in results if "error" not in r and all(v.get("placed", v["success"]) or v["success"]
+                                                           for v in r["per_side"].values()))
     side_succ, modes = {}, {}
     dists = []
     for r in results:
@@ -179,6 +184,7 @@ def summarize(results: List[dict]) -> Dict:
             dists.append(v.get("dist_to_plate_center", 1.0))
     return {
         "n": n, "n_success": ns, "success_rate": ns / max(n, 1),
+        "n_placed": npl, "placed_rate": npl / max(n, 1),
         "side_success": {s: round(float(np.mean(v)), 3) for s, v in side_succ.items()},
         "per_side_success_rate": float(np.mean([x for v in side_succ.values() for x in v])) if side_succ else 0.0,
         "failure_modes": modes,

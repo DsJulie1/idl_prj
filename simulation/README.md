@@ -466,6 +466,29 @@ python simulation/scripts/robust_perception.py --n 32 --conditions masks depth c
 The final report on the reserved scene set (100 scenes per robot) is run once the simulator's
 physics is final; see `docs/upgrade/robust.md`.
 
+### Held-out objects and scene looks (generalization tests)
+
+Three more `--variation` kinds (all off by default; the default scenes, models and every result above
+are unchanged) swap in objects and looks the policy never saw in the human videos
+(`humanego_sim/props.py`):
+
+| kind | values | what changes |
+|---|---|---|
+| `bread_type` | `brioche` (8.0 × 7.4 × 5.6 cm, 45 g, E 20 kPa), `baguette` (petit baguette 20 × 5.6 × 4.6 cm, 70 g, 40 kPa), `bagel` (mini sesame bagel, torus ⌀ 7.6 × 3.2 cm, 45 g, 70 kPa); also `croissant`, `bun` | the bread per arm (drawn per scene and side); procedural like the training breads (`scripts/bread_gen.py`, `build_assets.py brioche baguette bagel`), soft flex with per-kind `physics.soft.kind` |
+| `plate_type` | `plate_small_white` (⌀ 20 cm), `plate_large_terracotta` (⌀ 27 cm), `bowl` (⌀ 21 cm, 5 cm deep), `board` (24 × 16 cm wooden board) | the target; success = bread centre over the rim circle (round) or the board's rectangle, resting off the table |
+| `table_look` | `walnut`, `white_laminate`, `granite`, `gingham`, `dark_slate` | table-top material only (friction / height unchanged) |
+
+A value is one name, a list (one drawn per scene from the per-episode variation stream), or for
+`bread_type` `{"types": [...], "sides": ["left"]}`. A held-out bread or plate that would start
+overlapping the plate is moved away from it along y (`_var.bread_shift`).
+
+```bash
+python simulation/scripts/evaluate.py --profile tuned --n 32 --seed 7777 --workers 8 --variation '{"bread_type": "bagel"}'
+python simulation/scripts/evaluate.py --profile tuned --n 32 --seed 7777 --variation '{"plate_type": ["bowl", "board"], "table_look": "gingham"}'
+python simulation/scripts/robust_perception.py --n 16 --conditions bread_type=baguette plate_type=board   # perception check
+python simulation/scripts/run_episode.py --profile tuned --video --set 'scene.bread.right.type="brioche"' --set scene.bread.right.scale=1.0
+```
+
 ## Further grasp-skill options (off)
 
 `control.grasp_assist` also has options for real-robot work, all off by default and none adopted in the

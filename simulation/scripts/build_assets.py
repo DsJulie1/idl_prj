@@ -9,7 +9,10 @@ Sources
                  demos and robot rollouts (scripts/bread_gen.py)
 * bun            procedural model of the laminated sugar danish loaf of the bimanual
                  rollouts (scripts/bread_gen.py)
-* plate          procedural lathe (light-blue dinner plate)
+* brioche, baguette, bagel
+                 held-out evaluation breads (scripts/bread_gen.py; not in the human demos)
+* plate          procedural lathe (light-blue dinner plate); the plate_type / table_look
+                 variants are built in memory by humanego_sim/props.py
 * tabletop       procedural pale maple butcher block (like the real rig's table)
 
 Every bread gets a dense textured visual mesh, a coarse closed surface for the soft-body
@@ -22,7 +25,8 @@ Real sizes come from the 20 triangulated contour keypoints per object in the
 and, for the danish loaf (only in the robot rollouts), from the rollout video against
 the 24.5 cm plate: ~14 x 7.4 x 6 cm.
 
-Run:  python simulation/scripts/build_assets.py
+Run:  python simulation/scripts/build_assets.py                      # everything
+      python simulation/scripts/build_assets.py brioche baguette bagel     # only the held-out breads
 """
 import json
 import os
@@ -113,11 +117,8 @@ def build_bread(name: str):
     flex = trimesh.Trimesh(Vf, Ff, process=False)
     flex.export(os.path.join(d, f"{name}_flex.obj"))
     # finer collision skin (physics.soft.surface: fine): small finger pads cannot slip between vertices
-    from bread_gen import SPECS, tube_mesh
-    sp = SPECS[name]()
-    Vf2, Ff2, _ = tube_mesh(sp, 40, 26, with_relief=False)
-    lo, hi = Vf2.min(0), Vf2.max(0)
-    Vf2 = (Vf2 - (lo + hi) / 2) / (hi - lo) * np.asarray(sp.size)
+    from bread_gen import SPECS, flex_surface
+    Vf2, Ff2 = flex_surface(SPECS[name](), (40, 26))
     trimesh.Trimesh(Vf2, Ff2, process=False).export(os.path.join(d, f"{name}_flex_fine.obj"))
     for f in os.listdir(d):
         if f.startswith(f"{name}_col"):
@@ -242,10 +243,22 @@ def make_table_texture():
     print(f"[assets] table texture {img.size}")
 
 
+TRAIN_BREADS = ("croissant", "bun")              # the breads of the real rig / human demos
+HELDOUT_BREADS = ("brioche", "baguette", "bagel")   # evaluation-only shapes (sampling.py bread_type)
+
 if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("only", nargs="*", help="build just these assets (bread names, 'plate', 'table'); "
+                    "default: everything. E.g. `build_assets.py brioche baguette bagel`")
+    args = ap.parse_args()
+    want = set(args.only) or set(TRAIN_BREADS + HELDOUT_BREADS + ("plate", "table"))
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(SRC, exist_ok=True)
-    build_bread("croissant")
-    build_bread("bun")
-    build_plate()
-    make_table_texture()
+    for b in TRAIN_BREADS + HELDOUT_BREADS:
+        if b in want:
+            build_bread(b)
+    if "plate" in want:
+        build_plate()
+    if "table" in want:
+        make_table_texture()

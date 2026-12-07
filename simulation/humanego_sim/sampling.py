@@ -69,7 +69,22 @@ def scene_grid(mode: str = "bimanual"):
 #   light        {"intensity": 0.35, "tint": 0.12, "dir_deg": 25}
 #                                 light intensity x [1 - i, 1 + i], warm/cool tint, key-light tilt
 #   distractors  {"n": [1, 3]}    visual-only clutter on the free table behind the task area
-VAR_KINDS = ("bread_scale", "bread_yaw", "plate_xy", "table_dz", "light", "distractors")
+#
+# Held-out objects / appearances (props.py; generalization tests, not training data):
+#   bread_type   "brioche" | ["brioche", "baguette", "bagel"] | {"types": [...], "sides": ["left"]}
+#                                 bread kind per arm, drawn uniformly per scene and side (scene.bread.<side>.type);
+#                                 held-out kinds keep their real size (scale 1 unless bread_scale is also on)
+#   plate_type   "bowl" | ["plate_small_white", "plate_large_terracotta", "bowl", "board"]
+#                                 one plate type per scene (scene.plate_type; success geometry follows it)
+#   table_look   "walnut" | ["walnut", "white_laminate", "granite", "gingham", "dark_slate"]
+#                                 table-top material per scene (scene.table_look; appearance only)
+# A held-out bread or plate that would start overlapping the plate is moved away from it along y
+# (props.separate_from_plate; scene["_var"]["bread_shift"]); training breads on the default plate never are.
+# New kinds are appended to VAR_KINDS, so the random streams of the older kinds are unchanged.
+VAR_KINDS = ("bread_scale", "bread_yaw", "plate_xy", "table_dz", "light", "distractors",
+             "bread_type", "plate_type", "table_look")
+# the default scene's breads (configs/serve_bread.yaml scene.bread / scene.single.bread)
+DEFAULT_BREAD = {"right": ("croissant", 1.06), "left": ("bun", 1.0)}
 
 DISTRACTOR_TYPES = {
     # type: (geom, size (MuJoCo half-sizes, m), candidate colours)
@@ -84,6 +99,26 @@ DISTRACTOR_TYPES = {
 
 def _var_rng(seed: int, i: int, kind: str) -> np.random.Generator:
     return np.random.default_rng([int(seed), 991, int(i), VAR_KINDS.index(kind)])
+
+
+def _merge(a: dict, b: dict) -> dict:
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _choices(spec, known, what: str) -> list:
+    """A variation value: one name, a list of names, or {"types": [...]} -> list of names (validated)."""
+    if isinstance(spec, str):
+        spec = [spec]
+    elif isinstance(spec, dict):
+        spec = spec.get("types")
+    spec = list(spec or [])
+    bad = [t for t in spec if t not in known]
+    if not spec or bad:
+        raise ValueError(f"{what}: unknown or empty choice {bad or spec}; known: {sorted(known)}")
+    return spec
 
 
 def _sample_distractors(rng, spec: dict, scene: dict) -> List[dict]:
@@ -142,6 +177,48 @@ def apply_variation(scene: dict, seed: int, i: int, variation: dict, mode: str =
                         "tint": float(r.uniform(-1, 1) * float(L.get("tint", 0.0))),
                         "dir_deg": float(r.uniform(0, 1) * float(L.get("dir_deg", 0.0))),
                         "dir_azim": float(r.uniform(0, 360))}
+    if variation.get("bread_type") or variation.get("plate_type") or variation.get("table_look"):
+        from . import props
+        sides = [b[6:] for b in breads]
+        kinds = {sd: DEFAULT_BREAD[sd][0] for sd in sides}
+        scales = {sd: var.get("bread_scale", {}).get(sd, DEFAULT_BREAD[sd][1]) for sd in sides}
+        cfg = {}
+        if variation.get("bread_type"):
+            spec = variation["bread_type"]
+            types = _choices(spec, props.BREAD_KINDS, "bread_type")
+            on = spec.get("sides", ["right", "left"]) if isinstance(spec, dict) else ["right", "left"]
+            r = _var_rng(seed, i, "bread_type")
+            picks = {sd: types[int(r.integers(len(types)))] for sd in ("right", "left")}   # always both draws
+            new = {}
+            for sd in sides:
+                if sd not in on:
+                    continue
+                kinds[sd] = picks[sd]
+                new[sd] = {"type": picks[sd]}
+                if picks[sd] in props.HELDOUT_BREADS and "bread_scale" not in var:
+                    new[sd]["scale"] = 1.0           # real size (the croissant's 1.06 is a croissant measurement)
+                    scales[sd] = 1.0
+            if new:
+                cfg = (_merge(cfg, {"scene": {"single": {"bread": new["right"]}}}) if mode == "single"
+                       else _merge(cfg, {"scene": {"bread": new}}))
+                var["bread_type"] = {sd: new[sd]["type"] for sd in new}
+        plate = "plate"
+        if variation.get("plate_type"):
+            types = _choices(variation["plate_type"], props.PLATE_TYPES, "plate_type")
+            plate = types[int(_var_rng(seed, i, "plate_type").integers(len(types)))]
+            cfg = _merge(cfg, {"scene": {"plate_type": plate}})
+            var["plate_type"] = plate
+        if variation.get("table_look"):
+            types = _choices(variation["table_look"], props.TABLE_LOOKS, "table_look")
+            look = types[int(_var_rng(seed, i, "table_look").integers(len(types)))]
+            cfg = _merge(cfg, {"scene": {"table_look": look}})
+            var["table_look"] = look
+        movable = {sd: k for sd, k in kinds.items() if k in props.HELDOUT_BREADS or plate != "plate"}
+        shift = props.separate_from_plate(sc, movable, plate, scales) if movable else {}
+        if shift:
+            var["bread_shift"] = shift
+        if cfg:
+            var["cfg"] = _merge(var.get("cfg", {}), cfg)
     if variation.get("distractors"):
         spec = variation["distractors"] if isinstance(variation["distractors"], dict) else {}
         var["distractors"] = _sample_distractors(_var_rng(seed, i, "distractors"), spec, sc)
